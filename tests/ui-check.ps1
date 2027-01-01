@@ -1016,6 +1016,16 @@ function Run-Command([string] $arguments, [int] $expected) {
     if ($command.ExitCode -ne $expected) { throw "Expected exit code $expected." }
     $text
 }
+# The security check only looks. The exit code is 1 because of the extension, which does not come from the store.
+$extensions = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist'
+if (-not (Test-Path $extensions)) { New-Item $extensions -Force | Out-Null }
+Set-ItemProperty $extensions '987' 'kasparcheck;https://example.com/crx' -Type String
+$text = Run-Command '--check' 1
+if ($text -notlike '*PROBLEM  Microsoft Edge extension kasparcheck: *https://example.com/crx*') { throw 'The security check does not find the forced extension.' }
+if ($text -notmatch '(?m)^  OK +Start of programs: ') { throw 'The security check does not say that programs start as usual.' }
+if ($text -match '(?m)^  UNKNOWN ') { throw 'Something could not be checked.' }
+if ((Get-ItemProperty $extensions).'987' -notlike 'kasparcheck;*') { throw 'The security check changed something.' }
+Remove-ItemProperty $extensions '987'
 $commandProfile = Join-Path $env:TEMP 'kaspar-command.json'
 '{"format":"kaspar-profile","version":1,"tweaks":["detailedsd"]}' | Set-Content $commandProfile
 Run-Command "--apply `"$commandProfile`"" 0 | Out-Null
