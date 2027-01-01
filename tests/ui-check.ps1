@@ -785,6 +785,14 @@ $expected = if ($telnetBefore) { 'off' } else { 'on' }
 Wait-For 'the feature in the status line' { Find-Named "Windows Features: turned $expected Telnet Client*" } | Out-Null
 if ((Test-Telnet) -eq $telnetBefore) { throw 'The Telnet client did not change.' }
 
+# A telemetry task of Windows. Build machines can come without it or with it turned off.
+$telemetryPath = '\Microsoft\Windows\Customer Experience Improvement Program\'
+if (-not (Get-ScheduledTask 'Consolidator' $telemetryPath -ErrorAction SilentlyContinue)) {
+    Register-ScheduledTask 'Consolidator' $telemetryPath -Action (New-ScheduledTaskAction 'C:\Windows\System32\whoami.exe') | Out-Null
+}
+Enable-ScheduledTask 'Consolidator' $telemetryPath | Out-Null
+function Test-Telemetry { (Get-ScheduledTask 'Consolidator' $telemetryPath).State -ne 'Disabled' }
+
 # Off and on again. The print service was started above, and turning it on has to bring back how it started.
 # It is off at the end, for the command that undoes everything.
 $startBefore = (Get-Service Spooler).StartType
@@ -797,10 +805,16 @@ foreach ($expected in 'off', 'on', 'off') {
     }
     if ($expected -eq 'off') { Save-Screenshot '32-background-services' }
     $switch.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    $switch = Wait-For 'the switch of the telemetry task' {
+        Find-Named 'Customer Experience Program' -AlsoOffscreen |
+            Where-Object { $_.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref] $toggle) } | Select-Object -First 1
+    }
+    $switch.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Start-Sleep -Seconds 1
     Click-Button 'Save'
     Click-Button 'Done - Close' -seconds 150
-    Wait-For 'the service in the status line' { Find-Named "Background Services: turned $expected Printing*" } | Out-Null
+    Wait-For 'the service in the status line' { Find-Named "Background Services: turned $expected Printing, Customer Experience Program*" } | Out-Null
+    if ((Test-Telemetry) -ne ($expected -eq 'on')) { throw "The telemetry task is not $expected." }
     $service = Get-Service Spooler
     if ($expected -eq 'off' -and ($service.StartType -ne 'Disabled' -or $service.Status -ne 'Stopped')) { throw 'The print service is not off.' }
     if ($expected -eq 'on' -and $service.StartType -ne $startBefore) { throw 'The print service does not start as before.' }
@@ -972,6 +986,7 @@ foreach ($change in 'Windows Updates: Paused until *Not paused', 'Windows Featur
     Wait-For "'$change' in the list" { Find-Named $change -AlsoOffscreen } | Out-Null
 }
 Wait-For 'the service that was turned off in the list' { Find-Named 'Background Services: Printing *On' -AlsoOffscreen } | Out-Null
+Wait-For 'the telemetry task that was turned off in the list' { Find-Named 'Background Services: Customer Experience Program *On' -AlsoOffscreen } | Out-Null
 Wait-For 'the startup program that was turned off in the list' { Find-Named "Startup Apps: $startupName *On" -AlsoOffscreen } | Out-Null
 Wait-For 'the camera that was turned off in the list' { Find-Named 'App Permissions: Camera for desktop programs *On' -AlsoOffscreen } | Out-Null
 Wait-For 'the button that undoes everything' { Find-Named 'Undo (*)' } | Out-Null
@@ -1041,7 +1056,8 @@ Run-Command "--apply `"$commandProfile`"" 0 | Out-Null
 $undone = Run-Command '--revert-all' 0
 if ($undone -notlike '*Detailed Shutdown: turned off*') { throw 'The command line did not turn everything off.' }
 if ($undone -notlike '*Background Services: Printing: put back*') { throw 'The command line did not put the print service back.' }
-foreach ($expected in "Startup Apps: $startupName", "Startup Apps: $taskName", 'App Permissions: Camera for desktop programs') {
+if (-not (Test-Telemetry)) { throw 'The telemetry task is still turned off.' }
+foreach ($expected in 'Background Services: Customer Experience Program', "Startup Apps: $startupName", "Startup Apps: $taskName", 'App Permissions: Camera for desktop programs') {
     if ($undone -notlike "*${expected}: put back*") { throw "The command line did not put this back: $expected" }
 }
 if ($undone -like "*Right-Click Menu Items: $menuName*") { throw 'A menu entry that is shown again does not have to be put back.' }
@@ -1064,18 +1080,20 @@ if ((Run-Command '--revert-all' 0) -notlike '*Nothing that was changed*') { thro
 # A profile also holds what the tools changed. Exported, put back, and set again from the file.
 $toolProfile = Join-Path $env:TEMP 'kaspar-tools.json'
 $exported = Join-Path $env:TEMP 'kaspar-exported.json'
-'{"format":"kaspar-profile","version":1,"tweaks":["service-off-spooler","permission-off-camera-desktop"]}' | Set-Content $toolProfile
+'{"format":"kaspar-profile","version":1,"tweaks":["service-off-spooler","task-off-experience","permission-off-camera-desktop"]}' | Set-Content $toolProfile
 Run-Command "--apply `"$toolProfile`"" 0 | Out-Null
 Run-Command "--export `"$exported`"" 0 | Out-Null
-foreach ($id in 'service-off-spooler', 'permission-off-camera-desktop') {
+foreach ($id in 'service-off-spooler', 'task-off-experience', 'permission-off-camera-desktop') {
     if ((Get-Content $exported -Raw | ConvertFrom-Json).tweaks -notcontains $id) { throw "The exported profile does not hold $id." }
 }
 foreach ($source in $toolProfile, $exported) {
     Run-Command "--apply `"$source`"" 0 | Out-Null
     if ((Get-Service Spooler).StartType -ne 'Disabled') { throw 'The profile did not turn the print service off.' }
+    if (Test-Telemetry) { throw 'The profile did not turn the telemetry task off.' }
     if ((Get-ItemProperty $cameraKeys['desktop programs']).Value -ne 'Deny') { throw 'The profile did not turn the camera off.' }
     Run-Command "--revert `"$toolProfile`"" 0 | Out-Null
     if ((Get-Service Spooler).StartType -ne $startBefore) { throw 'The profile did not put the print service back.' }
+    if (-not (Test-Telemetry)) { throw 'The profile did not put the telemetry task back.' }
     if ((Get-ItemProperty $cameraKeys['desktop programs']).Value -ne 'Allow') { throw 'The profile did not put the camera back.' }
 }
 # A backup with a tweak in it. The drivers are not put back, and the programs are known ones that must not be installed.
