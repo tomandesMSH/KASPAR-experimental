@@ -62,13 +62,34 @@ internal static class AppPermissions
             var key = $@"{ConsentStore}\{p.Id}";
             return new AppPermission(
                 p.Name, p.SettingsPage, FindLock(registry, key, p.Policy),
-                new PermissionSwitch("All apps", IsAllowed(registry, key), key),
-                build >= DesktopSwitchBuild
-                    ? new PermissionSwitch("Desktop programs", IsAllowed(registry, $@"{key}\{NonPackaged}"), $@"{key}\{NonPackaged}")
-                    : null,
+                DesktopOrAll(registry, key, desktop: false),
+                build >= DesktopSwitchBuild ? DesktopOrAll(registry, key, desktop: true) : null,
                 Apps(registry, key, findPackage),
                 Programs(registry, $@"{key}\{NonPackaged}"));
         }).ToList();
+
+    public static IReadOnlyList<string> Names { get; } = Known.Select(p => p.Name).ToList();
+
+    /// <summary>
+    /// The switch of a permission for all apps or for desktop programs, without looking for the single apps. Null if this
+    /// Windows does not have it, or if something else decides about the permission.
+    /// </summary>
+    internal static PermissionSwitch? FindSwitch(IRegistryReader registry, string name, bool desktop, int build)
+    {
+        var (_, id, policy, _) = Known.Single(p => p.Name == name);
+        var key = $@"{ConsentStore}\{id}";
+        if (FindLock(registry, key, policy) != PermissionLock.None || (desktop && build < DesktopSwitchBuild))
+        {
+            return null;
+        }
+        return DesktopOrAll(registry, key, desktop);
+    }
+
+    private static PermissionSwitch DesktopOrAll(IRegistryReader registry, string key, bool desktop)
+    {
+        var switchKey = desktop ? $@"{key}\{NonPackaged}" : key;
+        return new PermissionSwitch(desktop ? "Desktop programs" : "All apps", IsAllowed(registry, switchKey), switchKey);
+    }
 
     /// <param name="label">For the list of what can be undone, for example "Camera for all apps".</param>
     public static void SetAllowed(PermissionSwitch item, string label, bool allowed) =>
@@ -108,10 +129,10 @@ internal static class AppPermissions
         registry.WriteValue(RegistryHive.CurrentUser, item.Key, "Value", allowed ? Allow : Deny);
 
     /// <summary>Nobody ever touched a switch without a value, and those are on.</summary>
-    private static bool IsAllowed(IRegistry registry, string key) =>
+    private static bool IsAllowed(IRegistryReader registry, string key) =>
         registry.ReadValue(RegistryHive.CurrentUser, key, "Value") is not Deny;
 
-    private static PermissionLock FindLock(IRegistry registry, string key, string policy) =>
+    private static PermissionLock FindLock(IRegistryReader registry, string key, string policy) =>
         // 0 leaves the choice to the user, 1 allows and 2 denies.
         registry.ReadValue(RegistryHive.LocalMachine, PolicyPath, policy) is 1 or 2 ? PermissionLock.Policy
         : registry.ReadValue(RegistryHive.LocalMachine, key, "Value") is Deny ? PermissionLock.OffForPc
