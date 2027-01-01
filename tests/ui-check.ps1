@@ -1036,4 +1036,21 @@ $list = Run-Command '--list' 0
 if ($list -notmatch '(?m)^Off +detailedsd ') { throw 'The tweak is still on.' }
 if ($list -notmatch '(?m)^On +darkmode ') { throw 'A setting that KASPAR did not change was turned off.' }
 if ((Run-Command '--revert-all' 0) -notlike '*Nothing that was changed*') { throw 'There is still something to turn off.' }
+# A profile also holds what the tools changed. Exported, put back, and set again from the file.
+$toolProfile = Join-Path $env:TEMP 'kaspar-tools.json'
+$exported = Join-Path $env:TEMP 'kaspar-exported.json'
+'{"format":"kaspar-profile","version":1,"tweaks":["service-off-spooler","permission-off-camera-desktop"]}' | Set-Content $toolProfile
+Run-Command "--apply `"$toolProfile`"" 0 | Out-Null
+Run-Command "--export `"$exported`"" 0 | Out-Null
+foreach ($id in 'service-off-spooler', 'permission-off-camera-desktop') {
+    if ((Get-Content $exported -Raw | ConvertFrom-Json).tweaks -notcontains $id) { throw "The exported profile does not hold $id." }
+}
+foreach ($source in $toolProfile, $exported) {
+    Run-Command "--apply `"$source`"" 0 | Out-Null
+    if ((Get-Service Spooler).StartType -ne 'Disabled') { throw 'The profile did not turn the print service off.' }
+    if ((Get-ItemProperty $cameraKeys['desktop programs']).Value -ne 'Deny') { throw 'The profile did not turn the camera off.' }
+    Run-Command "--revert `"$toolProfile`"" 0 | Out-Null
+    if ((Get-Service Spooler).StartType -ne $startBefore) { throw 'The profile did not put the print service back.' }
+    if ((Get-ItemProperty $cameraKeys['desktop programs']).Value -ne 'Allow') { throw 'The profile did not put the camera back.' }
+}
 Run-Command '--apply no-such-file.json' 2 | Out-Null
