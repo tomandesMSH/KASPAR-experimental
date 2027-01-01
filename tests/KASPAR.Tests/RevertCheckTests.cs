@@ -15,12 +15,14 @@ public sealed class RevertCheckTests : IDisposable
     private readonly FakeRegistry _registry = new();
     private readonly Dictionary<string, TweakState> _states = [];
     private readonly List<string> _messages = [];
+    private readonly List<ScriptDefinition> _settings = [];
     private bool _answer;
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
     private object? Entry => _registry.ReadValue(RegistryHive.CurrentUser, StartupApps.RunKey, "KASPAR");
     private string AppliedPath => Path.Combine(_dir, "applied.json");
+    private OriginalValueStore Originals => new(Path.Combine(_dir, "originals.json"));
     private string ReportedPath => Path.Combine(_dir, "sub", "reported.txt");
 
     private void TurnOnTweak(string id, string build = "100.1")
@@ -34,8 +36,8 @@ public sealed class RevertCheckTests : IDisposable
         _states.Keys.Select(id => new ScriptDefinition
         {
             Id = id, Name = $"Tweak {id}", Description = "", Tag = ScriptTag.Safe, Apply = () => { }, Detect = _ => _states[id],
-        }).ToList(),
-        _registry, new AppliedTweakStore(AppliedPath), ReportedPath, message =>
+        }).Concat(_settings).ToList(),
+        _registry, new AppliedTweakStore(AppliedPath), Originals, ReportedPath, message =>
         {
             _messages.Add(message);
             return _answer;
@@ -137,6 +139,30 @@ public sealed class RevertCheckTests : IDisposable
         Assert.Contains("13 tweaks", _messages[0]);
         Assert.Contains("and 3 more", _messages[0]);
         Assert.DoesNotContain("Tweak t10", _messages[0]);
+    }
+
+    [Fact]
+    public void Says_once_that_a_service_is_on_again()
+    {
+        var undone = true;
+        _settings.Add(new ScriptDefinition
+        {
+            Id = "service", Name = "Background Services: turn off Telemetry", Description = "", Tag = ScriptTag.Safe, IsToolSetting = true,
+            Detect = _ => undone ? TweakState.Off : TweakState.On, IsUndoneElsewhere = _ => undone,
+        });
+        SignIn();
+        Assert.Contains("A change that you made", Assert.Single(_messages));
+        Assert.Contains("turn off Telemetry", _messages[0]);
+        Assert.Contains("make it again", _messages[0]);
+        SignIn();
+        Assert.Single(_messages);
+
+        // Made again with the banner, and undone by the very next update.
+        undone = false;
+        new AppliedTweakStore(AppliedPath).AddConfirmed(_settings, _registry);
+        undone = true;
+        SignIn();
+        Assert.Equal(2, _messages.Count);
     }
 
     [Fact]

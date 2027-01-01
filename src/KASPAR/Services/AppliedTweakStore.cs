@@ -5,8 +5,9 @@ using KASPAR.Services.Tweaks;
 
 namespace KASPAR.Services;
 
-/// <summary>A tweak the user turned on that is no longer (fully) in place.</summary>
-internal sealed record RevertedTweak(ScriptDefinition Script, string AppliedOnBuild);
+/// <summary>A tweak or a setting of a tool the user turned on that is no longer (fully) in place.</summary>
+/// <param name="AppliedOnBuild">Null for a setting that was made in the window of its tool, which does not note the build.</param>
+internal sealed record RevertedTweak(ScriptDefinition Script, string? AppliedOnBuild);
 
 /// <summary>Remembers which tweaks the user turned on, and on which Windows build, in a small JSON file.</summary>
 /// <remarks>Everything but the constructor throws an <see cref="IOException"/> while the file cannot be read.</remarks>
@@ -23,6 +24,14 @@ internal sealed class AppliedTweakStore(string path)
     private Dictionary<string, string>? _buildById;
 
     private Dictionary<string, string> BuildById => _buildById ??= Load();
+
+    /// <summary>
+    /// Remembers what a run turned on, as far as it is confirmed as on. The rest could never be told apart from a revert by
+    /// Windows, and of the tool settings only some are watched.
+    /// </summary>
+    public void AddConfirmed(IEnumerable<ScriptDefinition> scripts, IRegistryReader reader) =>
+        Add(scripts.Where(s => (!s.IsToolSetting || s.IsUndoneElsewhere is not null) && s.GetState(reader) == TweakState.On)
+            .Select(s => s.Id).ToList(), WindowsBuild.Current(reader));
 
     public void Add(IEnumerable<string> ids, string build)
     {
@@ -42,11 +51,37 @@ internal sealed class AppliedTweakStore(string path)
         Save();
     }
 
-    /// <summary>Remembered tweaks that are now Off or Partial. Unknown is not reported, since nothing proves a change.</summary>
-    public IReadOnlyList<RevertedTweak> FindReverted(IEnumerable<ScriptDefinition> scripts, IRegistryReader reader) =>
-        scripts.Where(s => BuildById.ContainsKey(s.Id) && s.GetState(reader) is TweakState.Off or TweakState.Partial)
-            .Select(s => new RevertedTweak(s, BuildById[s.Id]))
+    /// <summary>
+    /// Remembered tweaks that are now Off or Partial. Unknown is not reported, since nothing proves a change. Also the tool
+    /// settings that were undone elsewhere, which the values saved for undoing them show.
+    /// </summary>
+    public IReadOnlyList<RevertedTweak> FindReverted(
+        IEnumerable<ScriptDefinition> scripts, IRegistryReader reader, OriginalValueStore originals) =>
+        scripts.Where(s => s.IsToolSetting
+                ? IsUndoneElsewhere(s, originals)
+                : BuildById.ContainsKey(s.Id) && s.GetState(reader) is TweakState.Off or TweakState.Partial)
+            .Select(s => new RevertedTweak(s, BuildById.GetValueOrDefault(s.Id)))
             .ToList();
+
+    private static bool IsUndoneElsewhere(ScriptDefinition script, OriginalValueStore originals)
+    {
+        try
+        {
+            return script.IsUndoneElsewhere?.Invoke(originals) == true;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false; // As with Unknown, nothing proves a change.
+        }
+    }
+
+    /// <summary>Leaves these as they are now and no longer reports them.</summary>
+    public void Accept(IEnumerable<RevertedTweak> reverted, OriginalValueStore originals)
+    {
+        var scripts = reverted.Select(r => r.Script).ToList();
+        scripts.ForEach(s => s.AcceptUndone?.Invoke(originals));
+        Remove(scripts.Select(s => s.Id));
+    }
 
     /// <summary>
     /// The tweaks KASPAR turned on that still have something to undo. Also those with a value saved for Revert: when a revert

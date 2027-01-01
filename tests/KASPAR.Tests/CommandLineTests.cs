@@ -76,7 +76,7 @@ public sealed class CommandLineTests : IDisposable
         Assert.Contains("after a restart: Tweak off.", _output.ToString());
         Assert.Equal(["Tweak off"], History.Entries.Select(e => e.Name));
         _states["off"] = _states["on"] = TweakState.Off;
-        Assert.Equal(["off"], Applied.FindReverted(_scripts, new FakeRegistry()).Select(r => r.Script.Id));
+        Assert.Equal(["off"], Applied.FindReverted(_scripts, new FakeRegistry(), Originals).Select(r => r.Script.Id));
     }
 
     [Fact]
@@ -105,7 +105,7 @@ public sealed class CommandLineTests : IDisposable
         Assert.Equal(TweakState.Off, _states["on"]);
         Assert.Equal(TweakState.On, _states["other"]);
         Assert.Equal(["Tweak on"], History.Entries.Select(e => e.Name));
-        Assert.Empty(Applied.FindReverted(_scripts, new FakeRegistry()));
+        Assert.Empty(Applied.FindReverted(_scripts, new FakeRegistry(), Originals));
     }
 
     [Fact]
@@ -139,6 +139,44 @@ public sealed class CommandLineTests : IDisposable
         Assert.Contains("still in place", _output.ToString());
     }
 
+    /// <summary>A service that KASPAR turned off and Windows turned on again.</summary>
+    private Func<(TweakState State, bool Undone)> AddUndoneService()
+    {
+        var (state, undone) = (TweakState.Off, true);
+        _toolSettings.Add(new ScriptDefinition
+        {
+            Id = "service", Name = "Tool: turn off service", Description = "", Tag = ScriptTag.Safe, IsToolSetting = true,
+            Detect = _ => state,
+            Apply = () => (state, undone) = (TweakState.On, false),
+            HasSavedChange = _ => state == TweakState.On,
+            IsUndoneElsewhere = _ => undone, AcceptUndone = _ => undone = false,
+            Revert = () => state = TweakState.Off,
+        });
+        return () => (state, undone);
+    }
+
+    [Fact]
+    public void Reapply_turns_off_again_the_services_that_Windows_turned_on()
+    {
+        var service = AddUndoneService();
+        Assert.Equal(CommandLine.Done, Run("--reapply"));
+        Assert.Equal((TweakState.On, false), service());
+        Assert.Contains("Tool: turn off service: done", _output.ToString());
+    }
+
+    [Theory]
+    [InlineData("--revert")]
+    [InlineData("--revert-all")]
+    public void Reverting_accepts_that_Windows_turned_a_service_on_again(string command)
+    {
+        var service = AddUndoneService();
+        string[] args = command == "--revert" ? [command, Profile("service")] : [command];
+        Assert.Equal(CommandLine.Done, Run(args));
+        Assert.Equal((TweakState.Off, false), service());
+        Assert.Empty(History.Entries);
+        Assert.Equal(command == "--revert", _output.ToString().Contains("Tool: turn off service: already undone"));
+    }
+
     [Fact]
     public void Reapply_changes_nothing_when_there_is_an_obstacle()
     {
@@ -165,7 +203,7 @@ public sealed class CommandLineTests : IDisposable
         Assert.Equal(TweakState.On, _states["own"]);
         Assert.Contains("2 changed, 0 failed", _output.ToString());
         Assert.Equal(["Tweak on", "Tweak partial"], History.Entries.Select(e => e.Name).Order());
-        Assert.Empty(Applied.FindReverted(_scripts, new FakeRegistry()));
+        Assert.Empty(Applied.FindReverted(_scripts, new FakeRegistry(), Originals));
 
         Assert.Equal(CommandLine.Done, Run("--revert-all"));
         Assert.Contains("Nothing that was changed with KASPAR is left to undo.", _output.ToString());
@@ -262,7 +300,7 @@ public sealed class CommandLineTests : IDisposable
         Assert.Contains("Tool: turn off missing: skipped, missing on this PC", _output.ToString());
         // The undo list of the tools looks after them, not the list of tweaks.
         states["fax"] = TweakState.Off;
-        Assert.Empty(Applied.FindReverted(_toolSettings, new FakeRegistry()));
+        Assert.Empty(Applied.FindReverted(_toolSettings, new FakeRegistry(), Originals));
         states["fax"] = TweakState.On;
 
         var path = Path.Combine(_dir, "export.json");
@@ -365,7 +403,7 @@ public sealed class CommandLineTests : IDisposable
         Assert.Equal(["Tweak tweak", "Back Up for Reinstall"], History.Entries.Select(e => e.Name));
         // Like after --apply, KASPAR notices when Windows turns it off.
         _states["tweak"] = TweakState.Off;
-        Assert.Single(Applied.FindReverted(_scripts, new FakeRegistry()));
+        Assert.Single(Applied.FindReverted(_scripts, new FakeRegistry(), Originals));
     }
 
     [Fact]
