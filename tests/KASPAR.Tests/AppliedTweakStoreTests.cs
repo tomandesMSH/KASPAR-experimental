@@ -22,7 +22,7 @@ public sealed class AppliedTweakStoreTests : IDisposable
     };
 
     private static string[] Reverted(AppliedTweakStore store, params ScriptDefinition[] scripts) =>
-        store.FindReverted(scripts, new FakeRegistry()).Select(r => $"{r.Script.Id}@{r.AppliedOnBuild}").ToArray();
+        store.FindReverted(scripts, new FakeRegistry(), new OriginalValueStore(Path.Combine(Path.GetTempPath(), "no-such-folder", "original.json"))).Select(r => $"{r.Script.Id}@{r.AppliedOnBuild}").ToArray();
 
     [Fact]
     public void Reports_only_remembered_tweaks_that_are_off_or_partial()

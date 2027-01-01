@@ -46,6 +46,8 @@ internal static class ToolSettings
             }
         },
         HasSavedChange = saved => WindowsServices.TurnedOff(registry, saved).Contains(service),
+        IsUndoneElsewhere = saved => WindowsServices.IsOnAgain(service, registry, saved),
+        AcceptUndone = saved => WindowsServices.AcceptOnAgain(service, registry, saved),
         Revert = () =>
         {
             if (WindowsServices.PutBack(service, registry, originals, run))
@@ -65,6 +67,8 @@ internal static class ToolSettings
         Detect = _ => WindowsTasks.List(folder).FirstOrDefault(t => t.Task == task) is { } state ? OnIf(!state.IsOn) : TweakState.Unknown,
         Apply = () => WindowsTasks.Set(task, false, folder, originals, run),
         HasSavedChange = saved => WindowsTasks.TurnedOff(folder, saved).Contains(task),
+        IsUndoneElsewhere = saved => WindowsTasks.IsOnAgain(task, folder, saved),
+        AcceptUndone = saved => WindowsTasks.AcceptOnAgain(task, folder, saved),
         Revert = () => WindowsTasks.PutBack(task, folder, originals, run),
     };
 

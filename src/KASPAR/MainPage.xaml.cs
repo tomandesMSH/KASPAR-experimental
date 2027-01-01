@@ -293,14 +293,15 @@ public sealed partial class MainPage : Page
     {
         try
         {
-            _reverted = _applied.FindReverted(_allCards.Select(c => c.Definition), _registry);
+            _reverted = _applied.FindReverted(ProfileScripts(), _registry, OriginalValueStore.Default);
         }
         catch (IOException)
         {
             _reverted = []; // The banner is only a hint, and the next change says that the list cannot be read.
         }
         RevertedBar.Title = _reverted.Count == 1 ? "Windows reverted 1 tweak" : $"Windows reverted {_reverted.Count} tweaks";
-        RevertedList.Text = string.Join("\n", _reverted.Select(r => $"{r.Script.Name} (turned on in build {r.AppliedOnBuild})"))
+        RevertedList.Text = string.Join("\n", _reverted.Select(r =>
+                r.Script.Name + (r.AppliedOnBuild is { } build ? $" (turned on in build {build})" : "")))
             + $"\nCurrent Windows build: {WindowsBuild.Current(_registry)}";
         if (_reverted.Count == 0)
         {
@@ -328,7 +329,7 @@ public sealed partial class MainPage : Page
         await _actions.RunAsync("reapply", () => RunSilentAsync(_reverted.Select(r => r.Script).ToList(), "Reapplying Tweaks..."));
 
     private void KeepReverted_Click(object sender, RoutedEventArgs e) =>
-        StatusMessageText.Text = "Tweaks left as they are." + UpdateApplied(() => _applied.Remove(_reverted.Select(r => r.Script.Id)));
+        StatusMessageText.Text = "Tweaks left as they are." + UpdateApplied(() => _applied.Accept(_reverted, OriginalValueStore.Default));
 
     // ─── Check at sign-in ───────────────────────────────────────────────────
 
@@ -515,7 +516,7 @@ public sealed partial class MainPage : Page
         if (!found.Except(chosen).Any())
         {
             // Windows turned these off already, so there is nothing left to remind the user of.
-            StatusMessageText.Text += UpdateApplied(() => _applied.Remove(_reverted.Select(r => r.Script.Id)));
+            StatusMessageText.Text += UpdateApplied(() => _applied.Accept(_reverted, OriginalValueStore.Default));
         }
     }
 
@@ -616,6 +617,8 @@ public sealed partial class MainPage : Page
         if (silent.Count == 0)
         {
             RefreshStates();
+            // Background Services may have changed what the banner lists.
+            UpdateRevertedBar();
             return;
         }
 
@@ -675,9 +678,7 @@ public sealed partial class MainPage : Page
         RefreshStates();
         RemindToRestart(completed);
         OfferUndo(completed.Where(s => s.Revert is not null && !alreadyOn.Contains(s)));
-        // Only tweaks confirmed as On are remembered; the rest could never be told apart from a revert by Windows.
-        var turnedOn = completed.Where(s => !s.IsToolSetting && s.GetState(_registry) == TweakState.On).Select(s => s.Id);
-        var warning = UpdateApplied(() => _applied.Add(turnedOn, WindowsBuild.Current(_registry)));
+        var warning = UpdateApplied(() => _applied.AddConfirmed(completed, _registry));
         StatusMessageText.Text = $"Last run: {succeeded}/{silent.Count} scripts OK" + (skipped.Count > 0 ? $", {skipped.Count} skipped" : "") + warning;
         // The next action can only open its dialog once this one is closed.
         await shown;

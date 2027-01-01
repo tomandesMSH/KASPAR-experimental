@@ -151,6 +151,83 @@ public sealed class ToolSettingsTests : IDisposable
         Assert.All(_adapters, a => Assert.True(a.Setting.IsAutomatic));
     }
 
+    private AppliedTweakStore Applied => new(Path.Combine(_dir, "applied.json"));
+    private IReadOnlyList<RevertedTweak> Undone => Applied.FindReverted(_settings, _registry, _originals);
+
+    [Fact]
+    public void A_service_or_task_that_Windows_turned_on_again_is_noticed_and_turned_off_again()
+    {
+        Install("DiagTrack", 2);
+        Install("Fax", 3);
+        _tasks.Add(FakeTasks.Consolidator, enabled: true);
+        Setting("service-off-diagtrack").Apply!();
+        Setting("task-off-experience").Apply!();
+        Assert.Empty(Undone);
+
+        Install("DiagTrack", 3);
+        _tasks.Add(FakeTasks.Consolidator, enabled: true);
+        Assert.Equal(["service-off-diagtrack", "task-off-experience"], Undone.Select(r => r.Script.Id));
+        Assert.All(Undone, r => Assert.Null(r.AppliedOnBuild));
+
+        Undone.ToList().ForEach(r => r.Script.Apply!());
+        Applied.AddConfirmed(_settings, _registry);
+        Assert.Empty(Undone);
+        Assert.Equal(4, Start("DiagTrack"));
+        Assert.False(_tasks.IsOn(FakeTasks.Consolidator));
+        Install("DiagTrack", 2);
+        Assert.NotNull(Assert.Single(Undone).AppliedOnBuild);
+    }
+
+    [Fact]
+    public void What_is_accepted_or_turned_on_with_KASPAR_is_not_reported()
+    {
+        Install("DiagTrack", 2);
+        Install("Fax", 3);
+        _tasks.Add(FakeTasks.Consolidator, enabled: true);
+        foreach (var id in new[] { "service-off-diagtrack", "service-off-fax", "task-off-experience" }) Setting(id).Apply!();
+
+        Setting("service-off-fax").Revert!();
+        Assert.Empty(Undone);
+
+        Install("DiagTrack", 2);
+        _tasks.Add(FakeTasks.Consolidator, enabled: true);
+        Assert.Equal(2, Undone.Count);
+        Applied.Accept(Undone, _originals);
+        Assert.Empty(Undone);
+        Assert.Empty(_originals.Ids(""));
+        Assert.Equal(2, Start("DiagTrack"));
+    }
+
+    [Fact]
+    public void Putting_back_a_group_forgets_the_part_that_was_on_again()
+    {
+        foreach (var id in new[] { "XblAuthManager", "XblGameSave" }) Install(id, 3);
+        _tasks.Add(FakeTasks.Consolidator, enabled: true);
+        _tasks.Add(FakeTasks.UsbCeip, enabled: true);
+        Setting("service-off-xblauthmanager").Apply!();
+        Setting("task-off-experience").Apply!();
+        Install("XblGameSave", 3);
+        _tasks.Add(FakeTasks.UsbCeip, enabled: true);
+        Assert.Equal(2, Undone.Count);
+
+        Setting("service-off-xblauthmanager").Revert!();
+        Setting("task-off-experience").Revert!();
+
+        Assert.Equal(3, Start("XblAuthManager"));
+        Assert.True(_tasks.IsOn(FakeTasks.Consolidator));
+        Assert.Empty(Undone);
+        Assert.Empty(_originals.Ids(""));
+    }
+
+    [Fact]
+    public void A_service_that_is_gone_is_not_reported()
+    {
+        Install("Fax", 3);
+        Setting("service-off-fax").Apply!();
+        _registry.Values.Clear();
+        Assert.Empty(Undone);
+    }
+
     [Fact]
     public void Revert_leaves_what_was_chosen_later_or_was_off_before()
     {

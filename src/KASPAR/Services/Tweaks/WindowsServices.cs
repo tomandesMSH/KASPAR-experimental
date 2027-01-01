@@ -74,6 +74,20 @@ internal static class WindowsServices
         originals.Find(SavedId(id)) is not null && CurrentStart(registry, id) == Disabled;
 
     /// <summary>
+    /// Whether KASPAR turned the service off and something else turned it on again, usually an update of Windows. KASPAR
+    /// itself forgets how a service started when it turns it on.
+    /// </summary>
+    public static bool IsOnAgain(WindowsService service, IRegistryReader registry, OriginalValueStore originals) =>
+        service.Ids.Any(i => IsOnAgain(i.Id, registry, originals));
+
+    private static bool IsOnAgain(string id, IRegistryReader registry, OriginalValueStore originals) =>
+        originals.Find(SavedId(id)) is not null && CurrentStart(registry, id) is not (null or Disabled);
+
+    /// <summary>Leaves on what was turned on elsewhere, and no longer counts it as a change of KASPAR.</summary>
+    public static void AcceptOnAgain(WindowsService service, IRegistryReader registry, OriginalValueStore originals) =>
+        originals.Remove(service.Ids.Where(i => IsOnAgain(i.Id, registry, originals)).Select(i => SavedId(i.Id)).ToList());
+
+    /// <summary>
     /// Unlike <see cref="Set(WindowsService, bool)"/> this leaves alone what was off before KASPAR. Returns true if the change
     /// is finished only after a restart.
     /// </summary>
@@ -84,13 +98,25 @@ internal static class WindowsServices
         {
             needsRestart |= TurnOn(id, windowsDefault, originals, run);
         }
+        // The user wants the whole group back, so the part that is on already must not be reported as undone later.
+        AcceptOnAgain(service, registry, originals);
         return needsRestart;
     }
 
     private static bool TurnOff(string id, string current, OriginalValueStore originals, PcBackup.Runner run)
     {
+        var savedBefore = new Dictionary<string, SavedValue?> { [SavedId(id)] = originals.Find(SavedId(id)) };
         originals.Save(new Dictionary<string, SavedValue?> { [SavedId(id)] = new(null, current) });
-        Configure(id, Disabled, run);
+        try
+        {
+            Configure(id, Disabled, run);
+        }
+        catch (Exception)
+        {
+            // Or a service that was never off would look like one that Windows turned on again.
+            originals.TrySave(savedBefore);
+            throw;
+        }
         // net.exe also stops what depends on the service and waits for the end, but its exit code does not say why it failed.
         run("net.exe", $"stop {id} /y");
         return run("sc.exe", $"stop {id}") is not (0 or NotRunning);

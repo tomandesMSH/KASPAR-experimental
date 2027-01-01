@@ -26,6 +26,13 @@ public sealed class ScriptDefinition
     internal RegistryTweak? RegistryValues { get; init; }
     /// <summary>For a tweak without <see cref="Detect"/>: whether KASPAR has saved something that Revert would bring back.</summary>
     internal Func<OriginalValueStore, bool>? HasSavedChange { get; init; }
+    /// <summary>
+    /// For a tool setting that Windows updates are known to change: whether KASPAR turned it off and something else turned it
+    /// on again. Null for the others, which nobody watches.
+    /// </summary>
+    internal Func<OriginalValueStore, bool>? IsUndoneElsewhere { get; init; }
+    /// <summary>Goes with <see cref="IsUndoneElsewhere"/>: accepts that it is on again.</summary>
+    internal Action<OriginalValueStore>? AcceptUndone { get; init; }
     public TweakState GetState(IRegistryReader reader) => Detect?.Invoke(reader) ?? TweakState.Unknown;
     /// <summary>Shows its own dialog and returns the outcome, or null if the user cancelled; only set for <see cref="Interactive"/> entries.</summary>
     public Func<XamlRoot, Task<ScriptResult?>>? Dialog { get; init; }

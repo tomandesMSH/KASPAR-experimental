@@ -67,13 +67,14 @@ internal static class RevertCheck
     /// </summary>
     /// <param name="ask">Shows the message; true for yes.</param>
     internal static bool Check(
-        IEnumerable<ScriptDefinition> scripts, IRegistryReader registry, AppliedTweakStore applied, string reportedPath, Func<string, bool> ask)
+        IEnumerable<ScriptDefinition> scripts, IRegistryReader registry, AppliedTweakStore applied, OriginalValueStore originals,
+        string reportedPath, Func<string, bool> ask)
     {
         IReadOnlyList<RevertedTweak> reverted;
         HashSet<string> reported;
         try
         {
-            reverted = applied.FindReverted(scripts, registry);
+            reverted = applied.FindReverted(scripts, registry, originals);
             reported = SavedFile.Read(reportedPath)?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToHashSet() ?? [];
         }
         catch (IOException)
@@ -91,7 +92,7 @@ internal static class RevertCheck
     }
 
     /// <summary>With the build, so a tweak that was turned on again and is reverted by a later update is reported again.</summary>
-    private static string Key(RevertedTweak r) => $"{r.Script.Id} {r.AppliedOnBuild}";
+    private static string Key(RevertedTweak r) => $"{r.Script.Id} {r.AppliedOnBuild}".TrimEnd();
 
     internal static string Message(IReadOnlyList<RevertedTweak> reverted)
     {
@@ -100,9 +101,13 @@ internal static class RevertCheck
         {
             names.Add($"and {reverted.Count - MaxNames} more");
         }
-        return (reverted.Count == 1 ? "A tweak that you turned on with KASPAR is" : $"{reverted.Count} tweaks that you turned on with KASPAR are")
+        // "Turn on again" would be misleading for a service that KASPAR turned off.
+        var withTools = reverted.Any(r => r.Script.IsToolSetting);
+        var (what, verb) = withTools ? ("change", "made") : ("tweak", "turned on");
+        var it = reverted.Count == 1 ? "it" : "them";
+        return (reverted.Count == 1 ? $"A {what} that you {verb} with KASPAR is" : $"{reverted.Count} {what}s that you {verb} with KASPAR are")
             + $" no longer in place, for example because of a Windows update:\n\n{string.Join("\n", names)}\n\n"
-            + $"Open KASPAR to turn {(reverted.Count == 1 ? "it" : "them")} on again?";
+            + $"Open KASPAR to {(withTools ? $"make {it}" : $"turn {it} on")} again?";
     }
 
     private static void Remember(string path, IEnumerable<string> keys)
@@ -123,8 +128,9 @@ internal static class RevertCheck
     /// <summary>What the entry in the registry starts.</summary>
     public static void Run()
     {
-        if (!Check(ScriptCatalog.Categories.SelectMany(c => c.Scripts), new SystemRegistryReader(),
-                new AppliedTweakStore(AppliedTweakStore.DefaultPath), ReportedPath, Ask))
+        // Windows may hide the files of its tasks without administrator rights. Those are only found when KASPAR is open.
+        if (!Check(ScriptCatalog.Categories.SelectMany(c => c.Scripts).Concat(ToolSettings.All), new SystemRegistryReader(),
+                new AppliedTweakStore(AppliedTweakStore.DefaultPath), OriginalValueStore.Default, ReportedPath, Ask))
         {
             return;
         }

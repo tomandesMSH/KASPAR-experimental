@@ -22,7 +22,8 @@ internal sealed class CommandLine(
         KASPAR.exe                       Opens the window
         KASPAR.exe --apply <profile>     Turns on the tweaks of a profile
         KASPAR.exe --revert <profile>    Turns off the tweaks of a profile
-        KASPAR.exe --reapply             Turns on again what Windows turned off, for example in an update
+        KASPAR.exe --reapply             Turns on again what Windows turned off, for example in an update, and
+                                         turns off the services and telemetry tasks that it turned on again
         KASPAR.exe --revert-all          Turns off the tweaks that were turned on with KASPAR, and puts back
                                          services, DNS servers, region, update pause, Windows version lock,
                                          power plan, wake settings, Windows features, startup apps,
@@ -157,7 +158,7 @@ internal sealed class CommandLine(
     /// <summary>The same as the banner in the window: only what was turned on with KASPAR and is no longer in place.</summary>
     private int Reapply()
     {
-        var reverted = applied().FindReverted(scripts, registry).Select(r => r.Script).ToList();
+        var reverted = applied().FindReverted(scripts.Concat(toolSettings), registry, originals()).Select(r => r.Script).ToList();
         if (reverted.Count == 0)
         {
             output.WriteLine("Every tweak that was turned on with KASPAR is still in place.");
@@ -189,9 +190,7 @@ internal sealed class CommandLine(
     private int TurnOn(List<ScriptDefinition> toRun, string doneText)
     {
         var succeeded = RunAll(toRun, s => s.Apply!, "Run", doneText);
-        // As in the window, only what is confirmed as on is watched for changes by Windows.
-        Remember(store => store.Add(
-            succeeded.Where(s => !s.IsToolSetting && s.GetState(registry) == TweakState.On).Select(s => s.Id), WindowsBuild.Current(registry)));
+        Remember(store => store.AddConfirmed(succeeded, registry));
         return Finish(succeeded, toRun.Count - succeeded.Count);
     }
 
@@ -218,7 +217,12 @@ internal sealed class CommandLine(
         // Many PCs never had some of the services on, for example Remote Registry, and nobody wants those turned on.
         var saved = originals();
         var toPutBack = ofTools.Where(s => s.HasSavedChange!(saved)).ToList();
-        foreach (var s in ofTools.Except(toPutBack))
+        var onAgain = applied().FindReverted(ofTools.Except(toPutBack), registry, saved);
+        foreach (var s in onAgain)
+        {
+            output.WriteLine($"{s.Script.Name}: already undone, for example by Windows");
+        }
+        foreach (var s in ofTools.Except(toPutBack).Except(onAgain.Select(r => r.Script)))
         {
             output.WriteLine($"{s.Name}: left as it is, because KASPAR did not change it");
         }
@@ -226,7 +230,11 @@ internal sealed class CommandLine(
         var succeeded = RunAll(toRevert, s => s.Revert!, "Revert", "turned off");
         succeeded.AddRange(RunAll(toPutBack, s => s.Revert!, "Revert", "put back"));
         // Even after a failed revert the user no longer wants the tweak, so stop watching it.
-        Remember(store => store.Remove(known.Select(k => k.Script.Id)));
+        Remember(store =>
+        {
+            store.Accept(onAgain, saved);
+            store.Remove(known.Select(k => k.Script.Id));
+        });
         return Finish(succeeded, toRevert.Count + toPutBack.Count - succeeded.Count + unclear.Count);
     }
 
@@ -234,12 +242,17 @@ internal sealed class CommandLine(
     private int RevertAll()
     {
         var store = applied();
-        var toRevert = store.FindToUndo(scripts, registry, originals()).ToList();
+        var saved = originals();
+        var toRevert = store.FindToUndo(scripts, registry, saved).ToList();
         // Windows turned these off already. They must not be reported as missing from now on.
-        var off = store.FindReverted(scripts, registry).Select(r => r.Script).Except(toRevert).ToList();
+        var undone = store.FindReverted(scripts.Concat(toolSettings), registry, saved).Where(r => !toRevert.Contains(r.Script)).ToList();
         var toolChanges = findToolChanges().ToList();
         var succeeded = RunAll(toRevert, s => s.Revert!, "Revert", "turned off");
-        Remember(s => s.Remove(toRevert.Concat(off).Select(t => t.Id)));
+        Remember(s =>
+        {
+            s.Accept(undone, saved);
+            s.Remove(toRevert.Select(t => t.Id));
+        });
         succeeded.AddRange(RunAll(toolChanges, s => s.Revert!, "Revert", "put back"));
         var count = toRevert.Count + toolChanges.Count;
         if (count == 0)

@@ -1086,6 +1086,21 @@ Run-Command "--export `"$exported`"" 0 | Out-Null
 foreach ($id in 'service-off-spooler', 'task-off-experience', 'permission-off-camera-desktop') {
     if ((Get-Content $exported -Raw | ConvertFrom-Json).tweaks -notcontains $id) { throw "The exported profile does not hold $id." }
 }
+# An update of Windows can turn services and telemetry tasks on again. Done here behind the back of KASPAR.
+Set-Service Spooler -StartupType Manual
+Enable-ScheduledTask 'Consolidator' $telemetryPath | Out-Null
+$text = Run-Command '--reapply' 0
+foreach ($name in 'Printing', 'Customer Experience Program') {
+    if ($text -notlike "*Background Services: turn off ${name}: done*") { throw "The command line did not turn this off again: $name" }
+}
+if ((Get-Service Spooler).StartType -ne 'Disabled') { throw 'The print service is not off again.' }
+if (Test-Telemetry) { throw 'The telemetry task is not off again.' }
+if ((Run-Command '--reapply' 0) -notlike '*still in place*') { throw 'There is still something to turn off again.' }
+# Turned on behind the back of KASPAR once more. Reverting the profile accepts that.
+Set-Service Spooler -StartupType $startBefore
+Enable-ScheduledTask 'Consolidator' $telemetryPath | Out-Null
+Run-Command "--revert `"$toolProfile`"" 0 | Out-Null
+if ((Run-Command '--reapply' 0) -notlike '*still in place*') { throw 'What was accepted is still reported.' }
 foreach ($source in $toolProfile, $exported) {
     Run-Command "--apply `"$source`"" 0 | Out-Null
     if ((Get-Service Spooler).StartType -ne 'Disabled') { throw 'The profile did not turn the print service off.' }
