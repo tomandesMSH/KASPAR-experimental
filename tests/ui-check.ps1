@@ -1078,4 +1078,24 @@ foreach ($source in $toolProfile, $exported) {
     if ((Get-Service Spooler).StartType -ne $startBefore) { throw 'The profile did not put the print service back.' }
     if ((Get-ItemProperty $cameraKeys['desktop programs']).Value -ne 'Allow') { throw 'The profile did not put the camera back.' }
 }
+# A backup with a tweak in it. The drivers are not put back, and the programs are known ones that must not be installed.
+$backupParent = Join-Path $env:TEMP 'kaspar backups'
+Run-Command "--apply `"$commandProfile`"" 0 | Out-Null
+$text = Run-Command "--backup `"$backupParent`"" 0
+if ($text -notlike '*Wi-Fi networks and passwords: left out*') { throw 'The command line does not say that passwords are left out.' }
+$backup = @(Get-ChildItem $backupParent -Directory -Filter 'KASPAR backup *')
+if ($backup.Count -ne 1) { throw "There should be one backup, not $($backup.Count)." }
+$backup = $backup[0].FullName
+if ($text -notlike "*Saved in *$(Split-Path $backup -Leaf)*") { throw 'The command line does not say where the backup is.' }
+if ((Get-Content (Join-Path $backup 'kaspar-profile.json') -Raw | ConvertFrom-Json).tweaks -notcontains 'detailedsd') { throw 'The backup does not hold the tweak.' }
+if (Test-Path (Join-Path $backup 'Wi-Fi')) { throw 'The backup holds passwords nobody asked for.' }
+Run-Command "--revert `"$commandProfile`"" 0 | Out-Null
+foreach ($rest in 'Drivers', 'Power plans') { if (Test-Path (Join-Path $backup $rest)) { Remove-Item (Join-Path $backup $rest) -Recurse } }
+Set-Content (Join-Path $backup 'winget.json') '{"Sources":[{"SourceDetails":{"Name":"winget"},"Packages":[{"PackageIdentifier":"jqlang.jq"}]}]}'
+$text = Run-Command "--restore `"$backupParent`"" 0
+if ($text -notlike '*Programs: left out*') { throw 'The command line does not say that programs are left out.' }
+if ($text -notlike '*Detailed Shutdown: turned on*') { throw 'The command line did not restore the tweak.' }
+if ((Run-Command '--list' 0) -notmatch '(?m)^On +detailedsd ') { throw 'The restored tweak is not on.' }
+Run-Command "--revert `"$commandProfile`"" 0 | Out-Null
+Run-Command "--restore `"$env:TEMP\no-such-folder`"" 2 | Out-Null
 Run-Command '--apply no-such-file.json' 2 | Out-Null
