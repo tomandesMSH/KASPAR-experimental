@@ -5,15 +5,17 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace KASPAR.Dialogs;
 
-/// <summary>Lists services of Windows that not everybody needs, each with a switch. Nothing changes until Save.</summary>
+/// <summary>Lists services and telemetry tasks of Windows that not everybody needs, each with a switch. Nothing changes until Save.</summary>
 internal static class BackgroundServicesDialog
 {
     public static async Task<ScriptResult?> ShowAsync(XamlRoot xamlRoot)
     {
         IReadOnlyList<ServiceState> services;
+        IReadOnlyList<WindowsTaskState> tasks;
         try
         {
             services = WindowsServices.List();
+            tasks = WindowsTasks.List(WindowsTasks.Folder);
         }
         catch (Exception ex)
         {
@@ -45,15 +47,36 @@ internal static class BackgroundServicesDialog
             IsPrimaryButtonEnabled = false,
         };
 
-        var rows = new List<(ServiceState State, ToggleSwitch Switch)>();
-        foreach (var state in services)
+        var rows = new List<(string Name, bool WasOn, ToggleSwitch Switch, Func<bool, bool> Set)>();
+        void Add(string name, string description, IEnumerable<string> inWindows, bool isOn, Func<bool, bool> set)
         {
-            var service = state.Service;
-            var toggle = StartupAppsDialog.CreateSwitch(service.Name, state.IsOn);
-            rows.Add((state, toggle));
-            toggle.Toggled += (_, _) => dialog.IsPrimaryButtonEnabled = rows.Any(r => r.Switch.IsOn != r.State.IsOn);
-            content.Children.Add(StartupAppsDialog.Row(service.Name, service.Description,
-                $"{service.Description}\nIn Windows: {string.Join(", ", service.Ids.Select(i => i.Id))}", toggle));
+            var toggle = StartupAppsDialog.CreateSwitch(name, isOn);
+            rows.Add((name, isOn, toggle, set));
+            toggle.Toggled += (_, _) => dialog.IsPrimaryButtonEnabled = rows.Any(r => r.Switch.IsOn != r.WasOn);
+            content.Children.Add(StartupAppsDialog.Row(name, description,
+                $"{description}\nIn Windows: {string.Join(", ", inWindows)}", toggle));
+        }
+        foreach (var (service, isOn) in services)
+        {
+            Add(service.Name, service.Description, service.Ids.Select(i => i.Id), isOn, on => WindowsServices.Set(service, on));
+        }
+        if (tasks.Count > 0)
+        {
+            content.Children.Add(new TextBlock
+            {
+                Text = "Scheduled tasks that collect data for Microsoft",
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Margin = new Thickness(0, 12, 0, 0),
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+        foreach (var (task, isOn) in tasks)
+        {
+            Add(task.Name, task.Description, task.Paths.Select(StartupTasks.DisplayName), isOn, on =>
+            {
+                WindowsTasks.Set(task, on);
+                return false; // never needs a restart
+            });
         }
 
         if (await dialog.ShowAsync() != ContentDialogResult.Primary)
@@ -61,8 +84,8 @@ internal static class BackgroundServicesDialog
             return null;
         }
         return await WindowsFeaturesDialog.SaveAsync(xamlRoot, "Changing Background Services...", rows
-            .Where(r => r.Switch.IsOn != r.State.IsOn)
-            .Select(r => new WindowsFeaturesDialog.Change(r.State.Service.Name, r.Switch.IsOn, (on, _) => WindowsServices.Set(r.State.Service, on)))
+            .Where(r => r.Switch.IsOn != r.WasOn)
+            .Select(r => new WindowsFeaturesDialog.Change(r.Name, r.Switch.IsOn, (on, _) => r.Set(on)))
             .ToList());
     }
 }
