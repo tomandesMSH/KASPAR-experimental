@@ -418,17 +418,22 @@ public sealed partial class MainPage : Page
     // ─── Profile export / import ────────────────────────────────────────────
     // Microsoft.Windows.Storage.Pickers, not Windows.Storage.Pickers: the latter fails in an elevated process.
 
+    /// <summary>Everything a profile can hold.</summary>
+    private List<ScriptDefinition> ProfileScripts() => [.. _allCards.Select(c => c.Definition), .. ToolSettings.All];
+
     private async void ExportProfile_Click(object sender, RoutedEventArgs e)
     {
-        var profile = TweakProfile.FromCurrentState(_allCards.Select(c => c.Definition), _registry);
-        if (profile.Tweaks!.Count == 0)
-        {
-            StatusMessageText.Text = "Nothing to export, no tweaks are on.";
-            return;
-        }
-
         try
         {
+            var scripts = ProfileScripts();
+            // Not here, because Windows is also asked for its networks.
+            var profile = await Task.Run(() => TweakProfile.FromCurrentState(scripts, _registry));
+            if (profile.Tweaks!.Count == 0)
+            {
+                StatusMessageText.Text = "Nothing to export, no tweaks are on.";
+                return;
+            }
+
             var picker = new FileSavePicker(XamlRoot.ContentIslandEnvironment.AppWindowId)
             {
                 SuggestedFileName = "kaspar-profile",
@@ -442,7 +447,7 @@ public sealed partial class MainPage : Page
             }
 
             await File.WriteAllTextAsync(file.Path, profile.ToJson());
-            StatusMessageText.Text = $"Exported {profile.Tweaks.Count} enabled tweak(s) to {file.Path}";
+            StatusMessageText.Text = $"Exported {profile.Tweaks.Count} tweak(s) and setting(s) to {file.Path}";
         }
         catch (Exception ex)
         {
@@ -466,8 +471,9 @@ public sealed partial class MainPage : Page
                 return;
             }
 
-            plan = TweakProfile.Parse(await File.ReadAllTextAsync(file.Path))
-                .Plan(_allCards.Select(c => c.Definition), _registry, WindowsBuild.Number);
+            var profile = TweakProfile.Parse(await File.ReadAllTextAsync(file.Path));
+            var scripts = ProfileScripts();
+            plan = await Task.Run(() => profile.Plan(scripts, _registry, WindowsBuild.Number));
         }
         catch (Exception ex)
         {
@@ -662,7 +668,7 @@ public sealed partial class MainPage : Page
         RemindToRestart(completed);
         OfferUndo(completed.Where(s => s.Revert is not null && !alreadyOn.Contains(s)));
         // Only tweaks confirmed as On are remembered; the rest could never be told apart from a revert by Windows.
-        var turnedOn = completed.Where(s => s.GetState(_registry) == TweakState.On).Select(s => s.Id);
+        var turnedOn = completed.Where(s => !s.IsToolSetting && s.GetState(_registry) == TweakState.On).Select(s => s.Id);
         var warning = UpdateApplied(() => _applied.Add(turnedOn, WindowsBuild.Current(_registry)));
         StatusMessageText.Text = $"Last run: {succeeded}/{silent.Count} scripts OK" + (skipped.Count > 0 ? $", {skipped.Count} skipped" : "") + warning;
         // The next action can only open its dialog once this one is closed.

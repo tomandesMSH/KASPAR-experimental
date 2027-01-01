@@ -30,6 +30,8 @@ public sealed class ScriptDefinition
     /// <summary>Shows its own dialog and returns the outcome, or null if the user cancelled; only set for <see cref="Interactive"/> entries.</summary>
     public Func<XamlRoot, Task<ScriptResult?>>? Dialog { get; init; }
     public bool Interactive { get; init; }
+    /// <summary>A setting of one of the tools that is not in the catalog, only in profiles. Its state is Unknown if this PC does not have it.</summary>
+    internal bool IsToolSetting { get; init; }
     /// <summary>Windows picks the change up only after a restart, so the user is told that it is not visible yet.</summary>
     public bool NeedsRestart { get; init; }
     /// <summary>The first Windows build that has what the tweak changes; on an older one it would do nothing. 0 for all.</summary>

@@ -5,7 +5,7 @@ using KASPAR.Services.Tweaks;
 
 namespace KASPAR.Services;
 
-/// <summary>A portable list of enabled tweaks. Holds catalog ids only, so a file can never bring its own registry writes.</summary>
+/// <summary>A portable list of enabled tweaks and <see cref="ToolSettings"/>. Holds ids KASPAR knows only, so a file can never bring its own registry writes.</summary>
 internal sealed record TweakProfile(string? Format, int Version, IReadOnlyList<string>? Tweaks)
 {
     private const string FormatName = "kaspar-profile";
@@ -50,10 +50,13 @@ internal sealed record TweakProfile(string? Format, int Version, IReadOnlyList<s
         var supported = scripts.Where(s => s.Detect is not null && s.Apply is not null && Tweaks!.Contains(s.Id))
             .Select(s => new PlannedTweak(s, s.GetState(reader)))
             .ToList();
+        bool IsMissing(PlannedTweak t) =>
+            t.Script.IsToolSetting && t.State == TweakState.Unknown && t.Script.IsSupportedOn(windowsBuild);
         return new ProfilePlan(
-            supported.Where(t => t.State != TweakState.On && t.Script.IsSupportedOn(windowsBuild)).ToList(),
+            supported.Where(t => t.State != TweakState.On && t.Script.IsSupportedOn(windowsBuild) && !IsMissing(t)).ToList(),
             supported.Where(t => t.State == TweakState.On).ToList(),
             supported.Where(t => t.State != TweakState.On && !t.Script.IsSupportedOn(windowsBuild)).ToList(),
+            supported.Where(IsMissing).ToList(),
             Tweaks!.Distinct().Except(supported.Select(t => t.Script.Id)).ToList());
     }
 }
@@ -61,10 +64,11 @@ internal sealed record TweakProfile(string? Format, int Version, IReadOnlyList<s
 internal sealed record PlannedTweak(ScriptDefinition Script, TweakState State);
 
 /// <param name="NeedNewerWindows">Known tweaks that would do nothing on this PC.</param>
+/// <param name="NotOnThisPc">Settings of tools for something this PC does not have, or that a policy decides about.</param>
 /// <param name="Unsupported">Ids this version of KASPAR cannot turn on.</param>
 internal sealed record ProfilePlan(
     IReadOnlyList<PlannedTweak> ToTurnOn, IReadOnlyList<PlannedTweak> AlreadyOn,
-    IReadOnlyList<PlannedTweak> NeedNewerWindows, IReadOnlyList<string> Unsupported);
+    IReadOnlyList<PlannedTweak> NeedNewerWindows, IReadOnlyList<PlannedTweak> NotOnThisPc, IReadOnlyList<string> Unsupported);
 
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(TweakProfile))]

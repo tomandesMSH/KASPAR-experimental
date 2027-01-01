@@ -12,6 +12,7 @@ public sealed class CommandLineTests : IDisposable
     private readonly Dictionary<string, TweakState> _states = [];
     private readonly List<ScriptDefinition> _scripts = [];
     private readonly List<ScriptDefinition> _toolChanges = [];
+    private readonly List<ScriptDefinition> _toolSettings = [];
     private string? _obstacle;
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
@@ -37,7 +38,7 @@ public sealed class CommandLineTests : IDisposable
 
     private int Run(params string[] args) => new CommandLine(
         _scripts, new FakeRegistry(), 19045, _output, () => Applied, () => History, () => Originals, () => _obstacle,
-        () => _toolChanges).Execute(args);
+        () => _toolChanges, _toolSettings).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -236,6 +237,44 @@ public sealed class CommandLineTests : IDisposable
         Assert.Equal(CommandLine.Done, Run("--apply", path));
         Assert.Equal(TweakState.On, _states["a"]);
         Assert.Equal(TweakState.Off, _states["b"]);
+    }
+
+    [Fact]
+    public void A_profile_also_sets_what_the_tools_can_change()
+    {
+        var states = new Dictionary<string, TweakState> { ["fax"] = TweakState.Off, ["own"] = TweakState.On, ["missing"] = TweakState.Unknown };
+        var changed = new HashSet<string>();
+        _toolSettings.AddRange(states.Keys.ToList().Select(id => new ScriptDefinition
+        {
+            Id = id, Name = $"Tool: turn off {id}", Description = "", Tag = ScriptTag.Safe, IsToolSetting = true,
+            Detect = _ => states[id],
+            Apply = () => { states[id] = TweakState.On; changed.Add(id); },
+            HasSavedChange = _ => changed.Contains(id),
+            Revert = () => { states[id] = TweakState.Off; changed.Remove(id); },
+        }));
+
+        Assert.Equal(CommandLine.Done, Run("--apply", Profile("fax", "own", "missing")));
+
+        Assert.Equal(["fax"], changed);
+        Assert.Contains("Tool: turn off fax: done", _output.ToString());
+        Assert.Contains("Tool: turn off own: already done", _output.ToString());
+        Assert.Contains("Tool: turn off missing: skipped, missing on this PC", _output.ToString());
+        // The undo list of the tools looks after them, not the list of tweaks.
+        states["fax"] = TweakState.Off;
+        Assert.Empty(Applied.FindReverted(_toolSettings, new FakeRegistry()));
+        states["fax"] = TweakState.On;
+
+        var path = Path.Combine(_dir, "export.json");
+        Assert.Equal(CommandLine.Done, Run("--export", path));
+        Assert.Equal(["fax", "own"], TweakProfile.Parse(File.ReadAllText(path)).Tweaks);
+
+        Assert.Equal(CommandLine.Done, Run("--revert", path));
+
+        Assert.Equal(TweakState.Off, states["fax"]);
+        Assert.Equal(TweakState.On, states["own"]);
+        Assert.Contains("Tool: turn off fax: put back", _output.ToString());
+        Assert.Contains("Tool: turn off own: left as it is", _output.ToString());
+        Assert.DoesNotContain("not supported", _output.ToString());
     }
 
     [Fact]
