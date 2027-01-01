@@ -1,3 +1,6 @@
+> [!WARNING]
+> **This is the experimental version of [KASPAR](https://github.com/tomandesMSH/KASPAR).** Most of the changes here are written by AI and merged automatically, and not everything has been tested on Windows. For normal use, get the real one from the [KASPAR releases](https://github.com/tomandesMSH/KASPAR/releases).
+
 [![Documentation](https://img.shields.io/badge/Documentation-–?style=for-the-badge&logo=gitbook&color=blue)](https://tomandes.eu/KASPARDocs/)
 ![Logo](https://github.com/tomandesMSH/KASPAR/blob/main/files/kasparlogo.png?raw=true)
 
