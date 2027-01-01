@@ -6,13 +6,13 @@ using KASPAR.Services.Tweaks;
 namespace KASPAR.Services;
 
 /// <summary>
-/// Turns the tweaks of a profile on or off without a window, for scripts that set up a PC. A profile holds catalog ids
+/// Turns the tweaks of a profile on or off without a window, for scripts that set up a PC. A profile holds known ids
 /// only, so this can do nothing the window could not do.
 /// </summary>
 internal sealed class CommandLine(
     IReadOnlyList<ScriptDefinition> scripts, IRegistryReader registry, int windowsBuild, TextWriter output,
     Func<AppliedTweakStore> applied, Func<HistoryStore> history, Func<OriginalValueStore> originals, Func<string?> findObstacle,
-    Func<IReadOnlyList<ScriptDefinition>> findToolChanges)
+    Func<IReadOnlyList<ScriptDefinition>> findToolChanges, IReadOnlyList<ScriptDefinition> toolSettings)
 {
     /// <summary>Exit codes. A tweak that this PC does not have is no failure, so one profile fits different PCs.</summary>
     public const int Done = 0, SomeFailed = 1, NotStarted = 2;
@@ -26,7 +26,8 @@ internal sealed class CommandLine(
                                          services, DNS servers, region, update pause, Windows version lock,
                                          power plan, wake settings, Windows features, startup apps,
                                          app permissions and right-click menu items
-        KASPAR.exe --export <file>       Saves the tweaks that are on as a profile
+        KASPAR.exe --export <file>       Saves the tweaks that are on as a profile, with the services and
+                                         app permissions that are off and the DNS provider
         KASPAR.exe --list                Lists all tweaks with their state
 
         <profile> is a file from Export Profile, or the name of a preset:
@@ -45,7 +46,7 @@ internal sealed class CommandLine(
         return new CommandLine(
             ScriptCatalog.Categories.SelectMany(c => c.Scripts).ToList(), new SystemRegistryReader(), WindowsBuild.Number, Console.Out,
             () => new AppliedTweakStore(AppliedTweakStore.DefaultPath), () => new HistoryStore(HistoryStore.DefaultPath),
-            () => OriginalValueStore.Default, FindObstacle, ToolChanges.Find).Execute(args);
+            () => OriginalValueStore.Default, FindObstacle, ToolChanges.Find, ToolSettings.All).Execute(args);
     }
 
     internal int Execute(IReadOnlyList<string> args)
@@ -106,9 +107,9 @@ internal sealed class CommandLine(
 
     private int Export(string path)
     {
-        var profile = TweakProfile.FromCurrentState(scripts, registry);
+        var profile = TweakProfile.FromCurrentState(scripts.Concat(toolSettings), registry);
         File.WriteAllText(path, profile.ToJson());
-        output.WriteLine($"Exported {profile.Tweaks!.Count} enabled tweak(s) to {path}");
+        output.WriteLine($"Exported {profile.Tweaks!.Count} tweak(s) and setting(s) to {path}");
         return Done;
     }
 
@@ -144,14 +145,18 @@ internal sealed class CommandLine(
 
     private int Apply(TweakProfile profile)
     {
-        var plan = profile.Plan(scripts, registry, windowsBuild);
+        var plan = profile.Plan(scripts.Concat(toolSettings), registry, windowsBuild);
         foreach (var t in plan.AlreadyOn)
         {
-            output.WriteLine($"{t.Script.Name}: already on");
+            output.WriteLine($"{t.Script.Name}: {(t.Script.IsToolSetting ? "already done" : "already on")}");
         }
         foreach (var t in plan.NeedNewerWindows)
         {
             output.WriteLine($"{t.Script.Name}: skipped, needs {t.Script.RequiredWindows}");
+        }
+        foreach (var t in plan.NotOnThisPc)
+        {
+            output.WriteLine($"{t.Script.Name}: skipped, missing on this PC or decided by a policy");
         }
         WriteUnknown(plan.Unsupported);
 
@@ -163,7 +168,7 @@ internal sealed class CommandLine(
         var succeeded = RunAll(toRun, s => s.Apply!, "Run", doneText);
         // As in the window, only what is confirmed as on is watched for changes by Windows.
         Remember(store => store.Add(
-            succeeded.Where(s => s.GetState(registry) == TweakState.On).Select(s => s.Id), WindowsBuild.Current(registry)));
+            succeeded.Where(s => !s.IsToolSetting && s.GetState(registry) == TweakState.On).Select(s => s.Id), WindowsBuild.Current(registry)));
         return Finish(succeeded, toRun.Count - succeeded.Count);
     }
 
@@ -171,7 +176,8 @@ internal sealed class CommandLine(
     {
         var known = scripts.Where(s => s.Detect is not null && s.Revert is not null && profile.Tweaks!.Contains(s.Id))
             .Select(s => (Script: s, State: s.GetState(registry))).ToList();
-        WriteUnknown(profile.Tweaks!.Distinct().Except(known.Select(k => k.Script.Id)));
+        var ofTools = toolSettings.Where(s => profile.Tweaks!.Contains(s.Id)).ToList();
+        WriteUnknown(profile.Tweaks!.Distinct().Except(known.Select(k => k.Script.Id)).Except(ofTools.Select(s => s.Id)));
 
         // What is only partly on may be the user's own choice, for example dark apps but light Windows.
         var unclear = known.Where(k => k.State is TweakState.Partial or TweakState.Unknown).ToList();
@@ -186,10 +192,19 @@ internal sealed class CommandLine(
         }
 
         var toRevert = known.Where(k => k.State == TweakState.On).Select(k => k.Script).ToList();
+        // Many PCs never had some of the services on, for example Remote Registry, and nobody wants those turned on.
+        var saved = originals();
+        var toPutBack = ofTools.Where(s => s.HasSavedChange!(saved)).ToList();
+        foreach (var s in ofTools.Except(toPutBack))
+        {
+            output.WriteLine($"{s.Name}: left as it is, because KASPAR did not change it");
+        }
+
         var succeeded = RunAll(toRevert, s => s.Revert!, "Revert", "turned off");
+        succeeded.AddRange(RunAll(toPutBack, s => s.Revert!, "Revert", "put back"));
         // Even after a failed revert the user no longer wants the tweak, so stop watching it.
         Remember(store => store.Remove(known.Select(k => k.Script.Id)));
-        return Finish(succeeded, toRevert.Count - succeeded.Count + unclear.Count);
+        return Finish(succeeded, toRevert.Count + toPutBack.Count - succeeded.Count + unclear.Count);
     }
 
     /// <summary>The same as in the menu of the window. What was on before KASPAR stays on.</summary>
@@ -239,7 +254,7 @@ internal sealed class CommandLine(
                 succeeded.Add(s);
             }
             output.WriteLine($"{s.Name}: " + (result.Success
-                ? doneText + (result.Note is { } note ? $". {note}" : "")
+                ? (s.IsToolSetting && historyAction == "Run" ? "done" : doneText) + (result.Note is { } note ? $". {note}" : "")
                 : $"failed: {result.Message}"));
         }
         return succeeded;

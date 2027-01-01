@@ -223,7 +223,7 @@
                 <DropDownButton Content="Profile">
                     <DropDownButton.Flyout>
                         <MenuFlyout Opening="ProfileMenu_Opening">
-                            <MenuFlyoutItem Text="Export enabled tweaks..." Click="ExportProfile_Click" />
+                            <MenuFlyoutItem Text="Export tweaks and settings..." Click="ExportProfile_Click" />
                             <MenuFlyoutItem Text="Import..." Click="ImportProfile_Click" />
                             <MenuFlyoutSeparator />
                             <MenuFlyoutItem Text="Undo what KASPAR changed..." Click="UndoAll_Click" />

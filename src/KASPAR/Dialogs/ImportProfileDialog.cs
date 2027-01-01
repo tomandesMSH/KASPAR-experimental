@@ -31,7 +31,8 @@ internal static class ImportProfileDialog
         var changes = plan.ToTurnOn.Count > 0;
         var choices = plan.ToTurnOn.Select(t => (t.Script, Box: new CheckBox
         {
-            Content = $"{t.Script.Name}: {t.State} \u2192 On",
+            // The name of a setting of a tool says what it does.
+            Content = t.Script.IsToolSetting ? t.Script.Name : $"{t.Script.Name}: {t.State} \u2192 On",
             IsChecked = true,
         })).ToList();
         if (changes)
@@ -52,13 +53,18 @@ internal static class ImportProfileDialog
             AddSection($"Skipped, not in this version of Windows ({plan.NeedNewerWindows.Count})",
                 plan.NeedNewerWindows.Select(t => $"{t.Script.Name}: needs {t.Script.RequiredWindows}"));
         }
+        if (plan.NotOnThisPc.Count > 0)
+        {
+            AddSection($"Skipped, missing on this PC or decided by a policy ({plan.NotOnThisPc.Count})",
+                plan.NotOnThisPc.Select(t => t.Script.Name));
+        }
         if (plan.Unsupported.Count > 0)
         {
             AddSection($"Skipped, not supported by this version of KASPAR ({plan.Unsupported.Count})", plan.Unsupported);
         }
         content.Children.Add(new TextBlock
         {
-            Text = "Tweaks that are not listed here stay as they are.",
+            Text = "Tweaks and settings that are not listed here stay as they are.",
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.7,
         });
