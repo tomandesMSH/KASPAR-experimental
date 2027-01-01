@@ -184,6 +184,20 @@ internal static class DiskCleanup
         return new CleanupResult(bytes, skipped);
     }
 
+    /// <summary>How full the drive of Windows is, as a sentence; empty if Windows does not say.</summary>
+    public static string FreeSpace()
+    {
+        try
+        {
+            var drive = new DriveInfo(Path.GetPathRoot(Environment.SystemDirectory)!);
+            return $"{FormatSize(drive.AvailableFreeSpace)} of {FormatSize(drive.TotalSize)} are free on {drive.Name.TrimEnd('\\')}.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return "";
+        }
+    }
+
     public static string FormatSize(long bytes)
     {
         string[] units = ["KB", "MB", "GB", "TB"];

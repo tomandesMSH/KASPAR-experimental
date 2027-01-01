@@ -6,8 +6,8 @@ using KASPAR.Services.Tweaks;
 namespace KASPAR.Services;
 
 /// <summary>
-/// Turns the tweaks of a profile on or off, makes and restores backups and checks the security without a window, for
-/// scripts that set up or look after a PC.
+/// Turns the tweaks of a profile on or off, makes and restores backups, checks the security, deletes leftover files
+/// and updates programs without a window, for scripts that set up or look after a PC.
 /// A profile holds known ids only, so this can do nothing the window could not do.
 /// </summary>
 internal sealed class CommandLine(
@@ -15,7 +15,8 @@ internal sealed class CommandLine(
     Func<AppliedTweakStore> applied, Func<HistoryStore> history, Func<OriginalValueStore> originals, Func<string?> findObstacle,
     Func<IReadOnlyList<ScriptDefinition>> findToolChanges, IReadOnlyList<ScriptDefinition> toolSettings,
     Func<IReadOnlyList<BackupPart>> partsToSave, Func<string, IReadOnlyList<BackupPart>> partsToRestore,
-    Func<IReadOnlyList<SecurityPart>> checkSecurity)
+    Func<IReadOnlyList<SecurityPart>> checkSecurity,
+    Func<IReadOnlyList<CleanupArea>> cleanupAreas, Func<IReadOnlyList<ProgramUpdate>> findUpdates, Func<ProgramUpdate, bool> update)
 {
     /// <summary>Exit codes. A tweak that this PC does not have is no failure, so one profile fits different PCs.</summary>
     public const int Done = 0, SomeFailed = 1, NotStarted = 2;
@@ -40,17 +41,27 @@ internal sealed class CommandLine(
                                          after it also installs the programs. Only use a backup of your own
         KASPAR.exe --check               Shows what Security Check finds and changes nothing. The exit code is 1
                                          if there is a problem or something could not be checked
+        KASPAR.exe --clean               Deletes what Free Up Space ticks from the start: temporary files and old
+                                         update downloads. With --all after it also the browser and graphics
+                                         caches, the crash reports and everything in the Recycle Bin
+        KASPAR.exe --update-programs     Updates the programs that Update Programs ticks from the start. An open
+                                         program may be closed for it. With --all after it also the ones that
+                                         usually update themselves
         KASPAR.exe --list                Lists all tweaks with their state
 
         <profile> is a file from Export Profile, or the name of a preset:
         """;
 
-    private static readonly string[] Commands = ["--apply", "--revert", "--revert-all", "--reapply", "--export", "--backup", "--restore", "--check", "--list", "--help"];
+    private static readonly string[] Commands =
+    [
+        "--apply", "--revert", "--revert-all", "--reapply", "--export", "--backup", "--restore", "--check",
+        "--clean", "--update-programs", "--list", "--help",
+    ];
 
     private const string All = "--all";
 
-    /// <summary>The name of the tool in the window, for the history.</summary>
-    private const string BackupTool = "Back Up for Reinstall";
+    // The names of the tools in the window, for the history.
+    private const string BackupTool = "Back Up for Reinstall", CleanupTool = "Free Up Space", UpdateTool = "Update Programs";
 
     /// <summary>False for anything unknown, such as the arguments of the updater; the window opens then as always.</summary>
     public static bool IsCommand(IReadOnlyList<string> args) =>
@@ -64,7 +75,8 @@ internal sealed class CommandLine(
             ScriptCatalog.Categories.SelectMany(c => c.Scripts).ToList(), new SystemRegistryReader(), WindowsBuild.Number, Console.Out,
             () => new AppliedTweakStore(AppliedTweakStore.DefaultPath), () => new HistoryStore(HistoryStore.DefaultPath),
             () => OriginalValueStore.Default, FindObstacle, ToolChanges.Find, ToolSettings.All,
-            () => PcBackup.ToSave(new SystemRegistry()), PcBackup.ToRestore, CheckSecurity).Execute(args);
+            () => PcBackup.ToSave(new SystemRegistry()), PcBackup.ToRestore, CheckSecurity,
+            DiskCleanup.Areas, Winget.FindUpdates, Winget.Update).Execute(args);
     }
 
     internal int Execute(IReadOnlyList<string> args)
@@ -96,6 +108,14 @@ internal sealed class CommandLine(
                     return Restore(args[1], all: false);
                 case ("--restore", 3) when IsAll(args[2]):
                     return Restore(args[1], all: true);
+                case ("--clean", 1):
+                    return Clean(all: false);
+                case ("--clean", 2) when IsAll(args[1]):
+                    return Clean(all: true);
+                case ("--update-programs", 1):
+                    return UpdatePrograms(all: false);
+                case ("--update-programs", 2) when IsAll(args[1]):
+                    return UpdatePrograms(all: true);
                 case ("--apply", 2):
                     return Change(args[1], Apply);
                 case ("--revert", 2):
@@ -314,7 +334,7 @@ internal sealed class CommandLine(
         // Here and not in each part, so that a missing drive is one clear message.
         Directory.CreateDirectory(parent);
         var folder = PcBackup.NewFolder(parent, DateTime.Now);
-        var (_, failed) = RunParts(partsToSave(), all, folder, "Back up");
+        var (_, failed) = RunParts(partsToSave(), all, folder, BackupTool, "Back up");
 
         // A part with nothing to save leaves no folder.
         output.WriteLine(Directory.Exists(folder) ? $"Saved in {folder}" : "There was nothing to save.");
@@ -339,7 +359,7 @@ internal sealed class CommandLine(
             return NotStarted;
         }
         output.WriteLine($"Backup: {folder}");
-        var (profile, failed) = RunParts(partsToRestore(folder), all, folder, "Restore");
+        var (profile, failed) = RunParts(partsToRestore(folder), all, folder, BackupTool, "Restore");
         // There is nobody to choose from the tweaks, and whoever wants only some can use --apply with another profile.
         var applied = profile is null ? Done : Apply(profile);
         return failed == 0 ? applied : SomeFailed;
@@ -347,7 +367,7 @@ internal sealed class CommandLine(
 
     /// <summary>Runs the parts one after another. One that fails does not stop the others.</summary>
     private (TweakProfile? Profile, int Failed) RunParts(
-        IReadOnlyList<BackupPart> parts, bool all, string folder, string historyAction)
+        IReadOnlyList<BackupPart> parts, bool all, string folder, string tool, string historyAction)
     {
         TweakProfile? profile = null;
         List<string> done = [], failed = [];
@@ -382,9 +402,62 @@ internal sealed class CommandLine(
         }
         if (done.Count + failed.Count > 0)
         {
-            history().Add(BackupTool, historyAction, new ScriptResult(failed.Count == 0, string.Join("; ", failed.Concat(done))));
+            history().Add(tool, historyAction, new ScriptResult(failed.Count == 0, string.Join("; ", failed.Concat(done))));
         }
         return (profile, failed.Count);
+    }
+
+    // ─── Looking after a PC ─────────────────────────────────────────────────
+
+    /// <param name="all">Also the kinds that are not ticked from the start in the window.</param>
+    private int Clean(bool all)
+    {
+        if (IsBlocked())
+        {
+            return NotStarted;
+        }
+        var parts = cleanupAreas().Select(a => new BackupPart(a.Name, a.Description, a.Suggested, (_, _) =>
+        {
+            var result = a.Clean();
+            return new BackupOutcome($"{a.Name}: freed {DiskCleanup.FormatSize(result.Bytes)}"
+                + (result.Skipped > 0 ? $", {result.Skipped} file(s) in use were left" : ""));
+        })).ToList();
+        var (_, failed) = RunParts(parts, all, "", CleanupTool, "Run");
+        output.WriteLine(DiskCleanup.FreeSpace());
+        return failed == 0 ? Done : SomeFailed;
+    }
+
+    /// <param name="all">Also the programs that are not ticked from the start in the window.</param>
+    private int UpdatePrograms(bool all)
+    {
+        if (IsBlocked())
+        {
+            return NotStarted;
+        }
+        output.WriteLine("Looking for updates. This can take a minute...");
+        IReadOnlyList<ProgramUpdate> updates;
+        try
+        {
+            updates = findUpdates();
+        }
+        catch (Exception ex)
+        {
+            output.WriteLine($"Could not look for updates: {ex.Message}");
+            return NotStarted;
+        }
+        if (updates.Count == 0)
+        {
+            output.WriteLine("No updates found. winget, the package manager of Windows, does not know every program.");
+            return Done;
+        }
+
+        var parts = updates.Select(u =>
+        {
+            // The name is the one the program gave itself.
+            var name = OnOneLine($"{u.Name} {u.Installed} to {u.Available}");
+            return new BackupPart(name, "", u.Suggested, (_, _) => new BackupOutcome($"updated {name}", NeedsRestart: update(u)));
+        }).ToList();
+        return RunParts(parts, all, "", UpdateTool, "Run").Failed == 0 ? Done : SomeFailed;
     }
 
     /// <summary>The tools of Windows that save and restore do not know the folder this was started in.</summary>
