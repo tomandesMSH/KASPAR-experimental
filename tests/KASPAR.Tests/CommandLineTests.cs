@@ -13,6 +13,7 @@ public sealed class CommandLineTests : IDisposable
     private readonly List<ScriptDefinition> _scripts = [];
     private readonly List<ScriptDefinition> _toolChanges = [];
     private readonly List<ScriptDefinition> _toolSettings = [];
+    private readonly List<BackupPart> _parts = [];
     private string? _obstacle;
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
@@ -38,7 +39,7 @@ public sealed class CommandLineTests : IDisposable
 
     private int Run(params string[] args) => new CommandLine(
         _scripts, new FakeRegistry(), 19045, _output, () => Applied, () => History, () => Originals, () => _obstacle,
-        () => _toolChanges, _toolSettings).Execute(args);
+        () => _toolChanges, _toolSettings, () => _parts, _ => _parts).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -277,6 +278,119 @@ public sealed class CommandLineTests : IDisposable
         Assert.DoesNotContain("not supported", _output.ToString());
     }
 
+    /// <summary>A part of a backup that writes a file, or fails.</summary>
+    private void AddPart(string name, bool suggested = true, bool fails = false, TweakProfile? profile = null) =>
+        _parts.Add(new(name, "", suggested, (folder, log) =>
+        {
+            log($"busy with {name}");
+            if (fails) throw new InvalidOperationException("no luck");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, name), "");
+            return new BackupOutcome($"{name} done", NeedsRestart: name == "Drivers", Profile: profile);
+        }));
+
+    private string[] BackupFolders => Directory.GetDirectories(_dir, "KASPAR backup *");
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_backup_holds_passwords_only_when_asked_for(bool all)
+    {
+        AddPart("Drivers");
+        AddPart("Passwords", suggested: false);
+
+        Assert.Equal(CommandLine.Done, all ? Run("--backup", _dir, "--ALL") : Run("--backup", _dir));
+
+        var folder = Assert.Single(BackupFolders);
+        Assert.Equal(all ? ["Drivers", "Passwords"] : ["Drivers"], Directory.GetFiles(folder).Select(Path.GetFileName).Order());
+        Assert.Contains($"Saved in {folder}", _output.ToString());
+        Assert.Contains("busy with Drivers", _output.ToString());
+        Assert.Contains("Restart the PC", _output.ToString());
+        Assert.Equal(!all, _output.ToString().Contains("Passwords: left out, add --all"));
+        Assert.Equal("Back up", Assert.Single(History.Entries).Action);
+    }
+
+    [Fact]
+    public void A_part_that_cannot_be_saved_does_not_stop_the_others_but_shows_in_the_exit_code()
+    {
+        AddPart("bad", fails: true);
+        AddPart("good");
+        Assert.Equal(CommandLine.SomeFailed, Run("--backup", _dir));
+        Assert.True(File.Exists(Path.Combine(Assert.Single(BackupFolders), "good")));
+        Assert.Contains("failed: no luck", _output.ToString());
+        Assert.False(Assert.Single(History.Entries).Success);
+    }
+
+    [Fact]
+    public void A_backup_goes_into_a_new_folder_each_time()
+    {
+        AddPart("a");
+        var parent = Path.Combine(_dir, "new");
+        Run("--backup", parent);
+        Run("--backup", parent);
+        Assert.Equal(2, Directory.GetDirectories(parent).Length);
+    }
+
+    [Fact]
+    public void A_folder_that_cannot_be_created_starts_no_backup()
+    {
+        AddPart("a");
+        var file = Path.Combine(_dir, "file");
+        File.WriteAllText(file, "");
+        Assert.Equal(CommandLine.NotStarted, Run("--backup", Path.Combine(file, "x")));
+        Assert.DoesNotContain("busy with", _output.ToString());
+        Assert.Empty(History.Entries);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Restore_finds_the_backup_and_turns_on_its_tweaks(bool inside)
+    {
+        Add("tweak", TweakState.Off);
+        Add("other", TweakState.Off);
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "KASPAR backup 2027-01-01")).FullName;
+        File.Move(Profile("tweak"), Path.Combine(folder, "kaspar-profile.json"));
+        AddPart("Programs", suggested: false);
+        AddPart("Settings", profile: TweakProfile.FromIds(["tweak"]));
+
+        Assert.Equal(CommandLine.Done, Run("--restore", inside ? folder : _dir));
+
+        Assert.Contains($"Backup: {folder}", _output.ToString());
+        Assert.Contains("Programs: left out", _output.ToString());
+        Assert.False(File.Exists(Path.Combine(folder, "Programs")));
+        Assert.True(File.Exists(Path.Combine(folder, "Settings")));
+        Assert.Equal(TweakState.On, _states["tweak"]);
+        Assert.Equal(TweakState.Off, _states["other"]);
+        Assert.Equal(["Tweak tweak", "Back Up for Reinstall"], History.Entries.Select(e => e.Name));
+        // Like after --apply, KASPAR notices when Windows turns it off.
+        _states["tweak"] = TweakState.Off;
+        Assert.Single(Applied.FindReverted(_scripts, new FakeRegistry()));
+    }
+
+    [Fact]
+    public void A_part_that_cannot_be_restored_does_not_stop_the_tweaks()
+    {
+        Add("tweak", TweakState.Off);
+        File.Move(Profile("tweak"), Path.Combine(_dir, "kaspar-profile.json"));
+        AddPart("Drivers", fails: true);
+        AddPart("Settings", profile: TweakProfile.FromIds(["tweak"]));
+        Assert.Equal(CommandLine.SomeFailed, Run("--restore", _dir));
+        Assert.Equal(TweakState.On, _states["tweak"]);
+    }
+
+    [Fact]
+    public void Nothing_is_saved_or_restored_when_there_is_an_obstacle()
+    {
+        File.Move(Profile("tweak"), Path.Combine(_dir, "kaspar-profile.json"));
+        AddPart("a");
+        _obstacle = "KASPAR is open.";
+        Assert.Equal(CommandLine.NotStarted, Run("--backup", _dir));
+        Assert.Equal(CommandLine.NotStarted, Run("--restore", _dir));
+        Assert.Empty(BackupFolders);
+        Assert.False(File.Exists(Path.Combine(_dir, "a")));
+    }
+
     [Fact]
     public void List_shows_ids_and_states()
     {
@@ -294,6 +408,13 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("--list", "x")]
     [InlineData("--reapply", "x")]
     [InlineData("--revert-all", "x")]
+    [InlineData("--backup")]
+    [InlineData("--backup", "folder", "--everything")]
+    [InlineData("--backup", "E:\" --all")]
+    [InlineData("--backup", "")]
+    [InlineData("--restore")]
+    [InlineData("--restore", "no-such-folder")]
+    [InlineData("--restore", "no-such-folder", "--all", "x")]
     public void Wrong_use_starts_nothing(params string[] args)
     {
         Assert.Equal(CommandLine.NotStarted, Run(args));

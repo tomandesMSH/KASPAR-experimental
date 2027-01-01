@@ -8,7 +8,7 @@ using Microsoft.Windows.Storage.Pickers;
 
 namespace KASPAR.Dialogs;
 
-/// <summary>Saves drivers, Wi-Fi networks and lists to a folder before Windows is installed again, and restores them.</summary>
+/// <summary>Saves drivers, Wi-Fi networks, settings and lists to a folder before Windows is installed again, and restores them.</summary>
 internal static class PcBackupDialog
 {
     public static async Task<ScriptResult?> ShowAsync(XamlRoot xamlRoot)
@@ -99,7 +99,7 @@ internal static class PcBackupDialog
                         location,
                         change,
                         boxes,
-                        CreateNote("Only restore a backup you made yourself. For the tweaks, use Import profile with kaspar-profile.json from the same folder."),
+                        CreateNote("Only restore a backup you made yourself."),
                     },
                 },
                 MaxHeight = 380,
@@ -116,7 +116,7 @@ internal static class PcBackupDialog
         }
         void ShowFolder(string searched)
         {
-            location.Text = folder is null ? $"No drivers, Wi-Fi networks or programs from a backup in {searched}" : $"Backup: {folder}";
+            location.Text = folder is null ? $"No backup with something to restore in {searched}" : $"Backup: {folder}";
             rows = (folder is null ? [] : PcBackup.ToRestore(folder)).Select(part => (part, CreateBox(part))).ToList();
             boxes.Children.Clear();
             foreach (var (_, box) in rows)
@@ -156,6 +156,7 @@ internal static class PcBackupDialog
 
         List<string> done = [], failed = [];
         var needsRestart = false;
+        TweakProfile? profile = null;
         for (var i = 0; i < parts.Count; i++)
         {
             var part = parts[i];
@@ -166,6 +167,7 @@ internal static class PcBackupDialog
                 var outcome = await Task.Run(() => part.Run(folder, log.Report));
                 done.Add(outcome.Message);
                 needsRestart |= outcome.NeedsRestart;
+                profile ??= outcome.Profile;
                 progress.AddLog($"  {outcome.Message}", RunProgressDialog.LineStyle.Ok);
             }
             catch (Exception ex)
@@ -191,7 +193,7 @@ internal static class PcBackupDialog
         // The next dialog can only open once this one is closed.
         await shown;
 
-        return new ScriptResult(failed.Count == 0, string.Join("; ", failed.Concat(done)));
+        return new ScriptResult(failed.Count == 0, string.Join("; ", failed.Concat(done))) { Profile = profile };
     }
 
     private static List<BackupPart> Ticked(List<(BackupPart Part, CheckBox Box)> rows) =>

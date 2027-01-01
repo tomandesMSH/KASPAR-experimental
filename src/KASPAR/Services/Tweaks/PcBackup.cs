@@ -13,10 +13,11 @@ namespace KASPAR.Services.Tweaks;
 /// </param>
 internal sealed record BackupPart(string Name, string Description, bool Suggested, Func<string, Action<string>, BackupOutcome> Run);
 
-internal sealed record BackupOutcome(string Message, bool NeedsRestart = false);
+/// <param name="Profile">Tweaks and settings the user can still look through and turn on, or null.</param>
+internal sealed record BackupOutcome(string Message, bool NeedsRestart = false, TweakProfile? Profile = null);
 
 /// <summary>
-/// Saves what is tedious to find again after installing Windows anew, and puts drivers, Wi-Fi networks and programs back.
+/// Saves what is tedious to find again after installing Windows anew, and puts it back.
 /// Everything is a plain file that Windows can also read without KASPAR.
 /// </summary>
 internal static partial class PcBackup
@@ -27,6 +28,8 @@ internal static partial class PcBackup
     private const string FolderName = "KASPAR backup";
     private const string DriversFolder = "Drivers";
     private const string WifiFolder = "Wi-Fi";
+    private const string PowerPlansFolder = "Power plans";
+    private const string ActivePlanFile = "active.txt";
     private const string ProgramsFile = "Programs.txt";
     private const string WingetFile = "winget.json";
     private const string RecoveryKeysFile = "BitLocker recovery keys.txt";
@@ -46,8 +49,10 @@ internal static partial class PcBackup
             (folder, _) => SaveDrivers(folder, RunTool)),
         new("List of programs", "Restore can install the ones again that winget knows. The programs themselves are not saved", true,
             (folder, _) => SavePrograms(folder, registry, StoreApps, file => Winget.Export(file, Winget.FindTool(), RunTool).Count)),
-        new("KASPAR tweaks", "The tweaks that are on now, for Import profile", true,
-            (folder, _) => SaveProfile(folder, registry)),
+        new("KASPAR tweaks and settings", "The tweaks that are on, services and app permissions that are off, and the DNS provider", true,
+            (folder, _) => SaveProfile(folder, [.. ScriptCatalog.Categories.SelectMany(c => c.Scripts), .. ToolSettings.All], registry)),
+        new("Power plans", "The ones that did not come with Windows, and which of them is in use", true,
+            (folder, _) => SavePowerPlans(folder, PowerPlanManager.List(), RunTool)),
         new("Wi-Fi networks and passwords", "Not encrypted: anyone who can open the folder can read the passwords", false,
             (folder, _) => SaveWifi(folder, RunTool)),
         new("BitLocker recovery keys", "Open encrypted drives if Windows asks for a key. Anyone who can open the folder can read them", false,
@@ -68,11 +73,21 @@ internal static partial class PcBackup
             parts.Add(new("Wi-Fi networks and passwords", "Replaces saved networks of the same name", true,
                 (f, _) => RestoreWifi(f, RunTool)));
         }
+        if (PowerPlans(folder) is { Count: > 0 } plans)
+        {
+            parts.Add(new("Power plans", $"Adds {plans.Count} power plan(s) and switches to the one that was in use", true,
+                (f, _) => RestorePowerPlans(f, PowerPlanManager.List(), RunTool, PowerPlanManager.Switch)));
+        }
         // After Wi-Fi, because it needs the internet.
         if (Winget.Read(Path.Combine(folder, WingetFile)) is { Count: > 0 } programs)
         {
             parts.Add(new("Programs", $"Downloads and installs the newest version of {programs.Count} program(s) with winget. Can take a long time", false,
                 (_, log) => Winget.Install(programs, Winget.FindTool(), RunTool, log)));
+        }
+        if (ReadProfile(folder) is { } profile)
+        {
+            parts.Add(new("KASPAR tweaks and settings", $"{profile.Tweaks!.Count} in the backup. You choose from them after the rest is restored", true,
+                (_, _) => new BackupOutcome($"{profile.Tweaks.Count} tweak(s) and setting(s) found", Profile: profile)));
         }
         return parts;
     }
@@ -194,6 +209,67 @@ internal static partial class PcBackup
             : throw new InvalidOperationException($"{added} of {files.Length} Wi-Fi networks were added. Is Wi-Fi turned on?");
     }
 
+    // ─── Power plans ────────────────────────────────────────────────────────
+
+    /// <summary>The files are named after the ids of the plans, so a plan that is still there is not added twice.</summary>
+    internal static BackupOutcome SavePowerPlans(string folder, IReadOnlyList<PowerPlanInfo> plans, Runner run)
+    {
+        var own = plans.Where(p => !PowerPlanManager.IsBuiltIn(p.Guid)).ToList();
+        if (own.Count == 0)
+        {
+            return new BackupOutcome("this PC only has the power plans of Windows");
+        }
+        var target = Directory.CreateDirectory(Path.Combine(folder, PowerPlansFolder)).FullName;
+        var failed = own.Where(p => run("powercfg.exe", $"/export \"{Path.Combine(target, $"{p.Guid}.pow")}\" {p.Guid}") != 0).ToList();
+        foreach (var active in own.Except(failed).Where(p => p.IsActive))
+        {
+            File.WriteAllText(Path.Combine(target, ActivePlanFile), active.Guid.ToString());
+        }
+        if (failed.Count == own.Count)
+        {
+            Directory.Delete(target, recursive: true);
+        }
+        return failed.Count == 0
+            ? new BackupOutcome($"{own.Count} power plan(s) saved")
+            : throw new InvalidOperationException(
+                $"Windows could not save {string.Join(", ", failed.Select(p => p.Name))}; {own.Count - failed.Count} power plan(s) were saved");
+    }
+
+    /// <summary>The ids become part of a command line, so a file with any other name is left out.</summary>
+    private static IReadOnlyList<Guid> PowerPlans(string folder)
+    {
+        var source = Path.Combine(folder, PowerPlansFolder);
+        return !Directory.Exists(source) ? [] : Directory.EnumerateFiles(source, "*.pow")
+            .Select(f => Guid.TryParseExact(Path.GetFileNameWithoutExtension(f), "D", out var id) ? id : Guid.Empty)
+            .Where(id => id != Guid.Empty).ToList();
+    }
+
+    /// <param name="activate">Makes a plan active and remembers the one from before, so it can be undone.</param>
+    internal static BackupOutcome RestorePowerPlans(
+        string folder, IReadOnlyList<PowerPlanInfo> present, Runner run, Action<Guid> activate)
+    {
+        var source = Path.Combine(folder, PowerPlansFolder);
+        var saved = PowerPlans(folder);
+        // Windows refuses an id it has already, and the plan on this PC may have been changed since.
+        var missing = saved.Except(present.Select(p => p.Guid)).ToList();
+        var failed = missing.Where(id => run("powercfg.exe", $"/import \"{Path.Combine(source, $"{id}.pow")}\" {id}") != 0).ToList();
+
+        var file = Path.Combine(source, ActivePlanFile);
+        _ = Guid.TryParse(File.Exists(file) ? File.ReadAllText(file) : null, out var active);
+        var switched = saved.Except(failed).Contains(active) && !present.Any(p => p.IsActive && p.Guid == active);
+        if (switched)
+        {
+            activate(active);
+        }
+
+        var added = missing.Count - failed.Count;
+        var done = $"{added} power plan(s) added" + (saved.Count > missing.Count ? $", {saved.Count - missing.Count} already there" : "")
+            + (switched ? ", switched to the one that was in use" : "");
+        return failed.Count == 0
+            ? new BackupOutcome(done)
+            : throw new InvalidOperationException($"{done}, {failed.Count} not accepted by Windows");
+    }
+
     // ─── BitLocker ──────────────────────────────────────────────────────────
 
     /// <summary>Not for Restore: Windows asks for a key itself, and the user types it in.</summary>
@@ -221,16 +297,30 @@ internal static partial class PcBackup
 
     // ─── Lists ──────────────────────────────────────────────────────────────
 
-    private static BackupOutcome SaveProfile(string folder, IRegistryReader registry)
+    /// <param name="scripts">Everything a profile can hold.</param>
+    internal static BackupOutcome SaveProfile(string folder, IReadOnlyList<ScriptDefinition> scripts, IRegistryReader registry)
     {
-        var profile = TweakProfile.FromCurrentState(ScriptCatalog.Categories.SelectMany(c => c.Scripts), registry);
+        var profile = TweakProfile.FromCurrentState(scripts, registry);
         if (profile.Tweaks!.Count == 0)
         {
-            return new BackupOutcome("no KASPAR tweaks are on");
+            return new BackupOutcome("no tweaks or settings of KASPAR are on");
         }
         Directory.CreateDirectory(folder);
         File.WriteAllText(Path.Combine(folder, ProfileFile), profile.ToJson());
-        return new BackupOutcome($"{profile.Tweaks.Count} tweak(s) saved");
+        return new BackupOutcome($"{profile.Tweaks.Count} tweak(s) and setting(s) saved");
+    }
+
+    /// <summary>Null if there is none, or nothing in it that this version can read.</summary>
+    private static TweakProfile? ReadProfile(string folder)
+    {
+        try
+        {
+            return TweakProfile.Parse(File.ReadAllText(Path.Combine(folder, ProfileFile))) is { Tweaks.Count: > 0 } profile ? profile : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+        {
+            return null;
+        }
     }
 
     /// <param name="saveForWinget">Writes the file for <see cref="Winget.Install"/> and returns how many programs are in it.</param>

@@ -603,6 +603,14 @@ public sealed partial class MainPage : Page
                     : $"{s.Name} failed: {result.Message}");
                 StatusMessageText.Text = string.Join(" | ", results);
             }
+            if (result?.Profile is { } profile)
+            {
+                var scripts = ProfileScripts();
+                // Not here, because Windows is also asked for its networks.
+                var plan = await Task.Run(() => profile.Plan(scripts, _registry, WindowsBuild.Number));
+                var chosen = await ImportProfileDialog.ShowAsync(XamlRoot, plan, "Restore tweaks and settings");
+                silent = silent.Union(chosen).ToList();
+            }
         }
 
         if (silent.Count == 0)

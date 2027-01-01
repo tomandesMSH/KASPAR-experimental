@@ -1,3 +1,5 @@
+using KASPAR.Models;
+using KASPAR.Services;
 using KASPAR.Services.Tweaks;
 using Microsoft.Win32;
 using Xunit;
@@ -171,6 +173,103 @@ public sealed class PcBackupTests : IDisposable
         Assert.Equal(["Wi-Fi networks and passwords", "Programs"], parts.Select(p => p.Name));
         Assert.Contains(" 3 program(s)", parts[1].Description);
         Assert.False(parts[1].Suggested);
+    }
+
+    private static readonly PowerPlanInfo Balanced = new(new Guid("381b4222-f694-41f0-9685-ff5bb260df2e"), "Balanced", IsActive: false);
+    private static readonly PowerPlanInfo Gaming = new(new Guid("11111111-2222-3333-4444-555555555555"), "Gaming", IsActive: true);
+    private static readonly PowerPlanInfo Quiet = new(new Guid("66666666-2222-3333-4444-555555555555"), "Quiet", IsActive: false);
+
+    private string PlanFile(PowerPlanInfo plan) => Path.Combine(_dir, "Power plans", $"{plan.Guid}.pow");
+
+    /// <summary>Stands in for powercfg.exe, which writes the plan to the file in quotes.</summary>
+    private int Export(string tool, string arguments)
+    {
+        _commands.Add($"{tool} {arguments}");
+        File.WriteAllText(arguments.Split('"')[1], "");
+        return 0;
+    }
+
+    [Fact]
+    public void Own_power_plans_are_saved_added_and_switched_to()
+    {
+        Assert.Equal("2 power plan(s) saved", PcBackup.SavePowerPlans(_dir, [Balanced, Gaming, Quiet], Export).Message);
+        Assert.Equal([Gaming, Quiet], new[] { Gaming, Quiet }.Where(p => File.Exists(PlanFile(p))));
+        Assert.Equal($"powercfg.exe /export \"{PlanFile(Gaming)}\" {Gaming.Guid}", _commands[0]);
+        Assert.Equal(["Power plans"], PcBackup.ToRestore(_dir).Select(p => p.Name));
+        _commands.Clear();
+
+        var switched = new List<Guid>();
+        var outcome = PcBackup.RestorePowerPlans(_dir, [Balanced with { IsActive = true }, Quiet], Tool(0), switched.Add);
+        Assert.Equal("1 power plan(s) added, 1 already there, switched to the one that was in use", outcome.Message);
+        Assert.Equal([$"powercfg.exe /import \"{PlanFile(Gaming)}\" {Gaming.Guid}"], _commands);
+        Assert.Equal([Gaming.Guid], switched);
+
+        // A second time there is nothing left to do.
+        Assert.Equal("0 power plan(s) added, 2 already there", PcBackup.RestorePowerPlans(_dir, [Gaming, Quiet], Tool(0), switched.Add).Message);
+        Assert.Single(switched);
+    }
+
+    [Fact]
+    public void A_power_plan_that_Windows_refuses_is_an_error_and_not_switched_to()
+    {
+        PcBackup.SavePowerPlans(_dir, [Gaming], Export);
+        var error = Assert.Throws<InvalidOperationException>(() => PcBackup.RestorePowerPlans(_dir, [Balanced], Tool(1), _ => Assert.Fail("switched")));
+        Assert.Contains("1 not accepted", error.Message);
+    }
+
+    [Fact]
+    public void Power_plans_that_cannot_be_saved_are_named_and_leave_no_folder()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => PcBackup.SavePowerPlans(_dir, [Balanced, Gaming], Tool(1)));
+        Assert.Contains("Gaming", error.Message);
+        Assert.Empty(Directory.GetDirectories(_dir));
+
+        Assert.Contains("only has the power plans of Windows", PcBackup.SavePowerPlans(_dir, [Balanced], Tool(1)).Message);
+        Assert.Empty(Directory.GetDirectories(_dir));
+    }
+
+    [Fact]
+    public void A_file_that_is_not_named_after_a_power_plan_is_left_out()
+    {
+        Create("Power plans/x & calc.pow"); // without a quote, which Windows does not allow in a file name
+        Assert.Empty(PcBackup.ToRestore(_dir));
+    }
+
+    [Fact]
+    public void Tweaks_and_settings_of_the_tools_come_back_as_a_choice()
+    {
+        ScriptDefinition Script(string id, TweakState state, bool ofTool = false) => new()
+        {
+            Id = id, Name = id, Description = "", Tag = ScriptTag.Safe, IsToolSetting = ofTool,
+            Apply = () => Assert.Fail("changed without asking"), Detect = _ => state,
+        };
+        var outcome = PcBackup.SaveProfile(
+            _dir, [Script("tweak", TweakState.On), Script("off", TweakState.Off), Script("service-off-x", TweakState.On, ofTool: true)], new FakeRegistry());
+        Assert.Equal("2 tweak(s) and setting(s) saved", outcome.Message);
+
+        var part = Assert.Single(PcBackup.ToRestore(_dir));
+        Assert.Equal(["tweak", "service-off-x"], part.Run(_dir, _ => { }).Profile?.Tweaks);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("not JSON")]
+    [InlineData("""{"format":"kaspar-profile","version":1,"tweaks":[]}""")]
+    [InlineData("""{"format":"kaspar-profile","version":99,"tweaks":["darkmode"]}""")]
+    public void A_profile_without_anything_to_turn_on_is_not_offered(string json)
+    {
+        File.WriteAllText(Path.Combine(_dir, "kaspar-profile.json"), json);
+        Assert.Empty(PcBackup.ToRestore(_dir));
+    }
+
+    /// <summary>The backup saved only the tweaks at first, so what the tools changed was lost with the old Windows.</summary>
+    [SystemFact]
+    public void The_backup_holds_everything_a_profile_can_hold()
+    {
+        var registry = new FakeRegistry();
+        registry.Values[(RegistryHive.LocalMachine, @"SYSTEM\CurrentControlSet\Services\Fax", "Start")] = 4;
+        PcBackup.ToSave(registry).Single(p => p.Name == "KASPAR tweaks and settings").Run(_dir, _ => { });
+        Assert.Contains("service-off-fax", TweakProfile.Parse(File.ReadAllText(Path.Combine(_dir, "kaspar-profile.json"))).Tweaks!);
     }
 
     [Fact]

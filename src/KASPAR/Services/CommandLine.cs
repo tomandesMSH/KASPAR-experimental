@@ -6,13 +6,14 @@ using KASPAR.Services.Tweaks;
 namespace KASPAR.Services;
 
 /// <summary>
-/// Turns the tweaks of a profile on or off without a window, for scripts that set up a PC. A profile holds known ids
-/// only, so this can do nothing the window could not do.
+/// Turns the tweaks of a profile on or off and makes and restores backups without a window, for scripts that set up a PC.
+/// A profile holds known ids only, so this can do nothing the window could not do.
 /// </summary>
 internal sealed class CommandLine(
     IReadOnlyList<ScriptDefinition> scripts, IRegistryReader registry, int windowsBuild, TextWriter output,
     Func<AppliedTweakStore> applied, Func<HistoryStore> history, Func<OriginalValueStore> originals, Func<string?> findObstacle,
-    Func<IReadOnlyList<ScriptDefinition>> findToolChanges, IReadOnlyList<ScriptDefinition> toolSettings)
+    Func<IReadOnlyList<ScriptDefinition>> findToolChanges, IReadOnlyList<ScriptDefinition> toolSettings,
+    Func<IReadOnlyList<BackupPart>> partsToSave, Func<string, IReadOnlyList<BackupPart>> partsToRestore)
 {
     /// <summary>Exit codes. A tweak that this PC does not have is no failure, so one profile fits different PCs.</summary>
     public const int Done = 0, SomeFailed = 1, NotStarted = 2;
@@ -28,12 +29,23 @@ internal sealed class CommandLine(
                                          app permissions and right-click menu items
         KASPAR.exe --export <file>       Saves the tweaks that are on as a profile, with the services and
                                          app permissions that are off and the DNS provider
+        KASPAR.exe --backup <folder>     Saves what Back Up for Reinstall ticks from the start in a new folder
+                                         in this one. With --all after it also the Wi-Fi passwords and
+                                         BitLocker recovery keys, which everybody can read there
+        KASPAR.exe --restore <folder>    Puts back the backup in this folder, or else the newest one directly
+                                         inside it, and turns on the tweaks and settings in it. With --all
+                                         after it also installs the programs. Only use a backup of your own
         KASPAR.exe --list                Lists all tweaks with their state
 
         <profile> is a file from Export Profile, or the name of a preset:
         """;
 
-    private static readonly string[] Commands = ["--apply", "--revert", "--revert-all", "--reapply", "--export", "--list", "--help"];
+    private static readonly string[] Commands = ["--apply", "--revert", "--revert-all", "--reapply", "--export", "--backup", "--restore", "--list", "--help"];
+
+    private const string All = "--all";
+
+    /// <summary>The name of the tool in the window, for the history.</summary>
+    private const string BackupTool = "Back Up for Reinstall";
 
     /// <summary>False for anything unknown, such as the arguments of the updater; the window opens then as always.</summary>
     public static bool IsCommand(IReadOnlyList<string> args) =>
@@ -46,7 +58,8 @@ internal sealed class CommandLine(
         return new CommandLine(
             ScriptCatalog.Categories.SelectMany(c => c.Scripts).ToList(), new SystemRegistryReader(), WindowsBuild.Number, Console.Out,
             () => new AppliedTweakStore(AppliedTweakStore.DefaultPath), () => new HistoryStore(HistoryStore.DefaultPath),
-            () => OriginalValueStore.Default, FindObstacle, ToolChanges.Find, ToolSettings.All).Execute(args);
+            () => OriginalValueStore.Default, FindObstacle, ToolChanges.Find, ToolSettings.All,
+            () => PcBackup.ToSave(new SystemRegistry()), PcBackup.ToRestore).Execute(args);
     }
 
     internal int Execute(IReadOnlyList<string> args)
@@ -68,12 +81,20 @@ internal sealed class CommandLine(
                     return IsBlocked() ? NotStarted : RevertAll();
                 case ("--export", 2):
                     return Export(args[1]);
+                case ("--backup", 2):
+                    return Backup(args[1], all: false);
+                case ("--backup", 3) when IsAll(args[2]):
+                    return Backup(args[1], all: true);
+                case ("--restore", 2):
+                    return Restore(args[1], all: false);
+                case ("--restore", 3) when IsAll(args[2]):
+                    return Restore(args[1], all: true);
                 case ("--apply", 2):
                     return Change(args[1], Apply);
                 case ("--revert", 2):
                     return Change(args[1], Revert);
                 default:
-                    output.WriteLine($"Wrong number of arguments for {command}. Put a name with spaces in quotes.");
+                    output.WriteLine($"Wrong arguments for {command}. Put a name with spaces in quotes.");
                     output.WriteLine();
                     WriteUsage();
                     return NotStarted;
@@ -85,6 +106,8 @@ internal sealed class CommandLine(
             return NotStarted;
         }
     }
+
+    private static bool IsAll(string argument) => argument.Equals(All, StringComparison.OrdinalIgnoreCase);
 
     private void WriteUsage()
     {
@@ -226,6 +249,98 @@ internal sealed class CommandLine(
         }
         return Finish(succeeded, count - succeeded.Count);
     }
+
+    // ─── Backup ─────────────────────────────────────────────────────────────
+
+    /// <param name="all">Also the parts that are not ticked from the start in the window.</param>
+    private int Backup(string path, bool all)
+    {
+        var parent = FullPath(path);
+        if (IsBlocked())
+        {
+            return NotStarted;
+        }
+        // Here and not in each part, so that a missing drive is one clear message.
+        Directory.CreateDirectory(parent);
+        var folder = PcBackup.NewFolder(parent, DateTime.Now);
+        var (_, failed) = RunParts(partsToSave(), all, folder, "Back up");
+
+        // A part with nothing to save leaves no folder.
+        output.WriteLine(Directory.Exists(folder) ? $"Saved in {folder}" : "There was nothing to save.");
+        if (PcBackup.IsOnWindowsDrive(folder))
+        {
+            output.WriteLine("This is the Windows drive, which is usually erased. Copy the backup to another one.");
+        }
+        return failed == 0 ? Done : SomeFailed;
+    }
+
+    /// <param name="all">Also the parts that are not ticked from the start in the window.</param>
+    private int Restore(string path, bool all)
+    {
+        var searched = FullPath(path);
+        if (PcBackup.Find(searched) is not { } folder)
+        {
+            output.WriteLine($"No backup with something to restore in {searched}");
+            return NotStarted;
+        }
+        if (IsBlocked())
+        {
+            return NotStarted;
+        }
+        output.WriteLine($"Backup: {folder}");
+        var (profile, failed) = RunParts(partsToRestore(folder), all, folder, "Restore");
+        // There is nobody to choose from the tweaks, and whoever wants only some can use --apply with another profile.
+        var applied = profile is null ? Done : Apply(profile);
+        return failed == 0 ? applied : SomeFailed;
+    }
+
+    /// <summary>Runs the parts one after another. One that fails does not stop the others.</summary>
+    private (TweakProfile? Profile, int Failed) RunParts(
+        IReadOnlyList<BackupPart> parts, bool all, string folder, string historyAction)
+    {
+        TweakProfile? profile = null;
+        List<string> done = [], failed = [];
+        var needsRestart = false;
+        foreach (var part in parts)
+        {
+            if (!part.Suggested && !all)
+            {
+                output.WriteLine($"{part.Name}: left out, add {All} to include it");
+                continue;
+            }
+            // Drivers and programs can take long, so this shows what it is busy with.
+            output.WriteLine($"{part.Name}...");
+            try
+            {
+                var outcome = part.Run(folder, line => output.WriteLine($"  {line}"));
+                output.WriteLine($"  {outcome.Message}");
+                done.Add(outcome.Message);
+                needsRestart |= outcome.NeedsRestart;
+                profile ??= outcome.Profile;
+            }
+            catch (Exception ex)
+            {
+                output.WriteLine($"  failed: {ex.Message}");
+                failed.Add($"{part.Name} ({ex.Message})");
+            }
+        }
+        if (needsRestart)
+        {
+            output.WriteLine("Restart the PC to finish.");
+            done.Add("restart the PC to finish");
+        }
+        if (done.Count + failed.Count > 0)
+        {
+            history().Add(BackupTool, historyAction, new ScriptResult(failed.Count == 0, string.Join("; ", failed.Concat(done))));
+        }
+        return (profile, failed.Count);
+    }
+
+    /// <summary>The tools of Windows that save and restore do not know the folder this was started in.</summary>
+    private static string FullPath(string path) =>
+        // In "E:\" the backslash belongs to the quote for Windows, and the rest of the line ends up in the name.
+        path.Contains('"') ? throw new ArgumentException("A folder in quotes must not end with a backslash.")
+        : Path.GetFullPath(path);
 
     private void WriteUnknown(IEnumerable<string> ids)
     {

@@ -191,6 +191,31 @@ public sealed class SystemTests : IDisposable
     }
 
     [SystemFact]
+    public void Own_power_plan_can_be_backed_up_and_added_again()
+    {
+        PcBackup.Runner run = (tool, arguments) => SystemCommand.Run(tool, arguments, TimeSpan.FromMinutes(1));
+        var before = PowerPlanManager.GetActiveScheme();
+        var created = PowerPlanManager.CreateFromBase(BasePowerPlan.Balanced, "KASPAR Tëst backup");
+        try
+        {
+            PcBackup.SavePowerPlans(_dir, PowerPlanManager.List(), run);
+            PowerPlanManager.Activate(before);
+            PowerPlanManager.Delete(created);
+
+            PcBackup.RestorePowerPlans(_dir, PowerPlanManager.List(), run, PowerPlanManager.Activate);
+            Assert.Contains(new PowerPlanInfo(created, "KASPAR Tëst backup", IsActive: true), PowerPlanManager.List());
+        }
+        finally
+        {
+            PowerPlanManager.Activate(before);
+            if (PowerPlanManager.List().Any(p => p.Guid == created))
+            {
+                PowerPlanManager.Delete(created);
+            }
+        }
+    }
+
+    [SystemFact]
     public void Deleted_power_plan_of_Windows_can_be_brought_back()
     {
         var plan = PowerPlanManager.List().FirstOrDefault(p => !p.IsActive && PowerPlanManager.IsBuiltIn(p.Guid));

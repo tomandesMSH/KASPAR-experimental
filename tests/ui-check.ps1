@@ -806,7 +806,7 @@ foreach ($expected in 'off', 'on', 'off') {
     if ($expected -eq 'on' -and $service.StartType -ne $startBefore) { throw 'The print service does not start as before.' }
 }
 
-# A backup without the drivers, because SystemTests.cs already saves those. Nothing in it can be put back.
+# A backup without the drivers, because SystemTests.cs already saves those.
 $searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('reinstall')
 Click-Button 'Open Back Up for Reinstall'
 $box = Wait-For 'the box for the drivers' {
@@ -816,7 +816,7 @@ $box = Wait-For 'the box for the drivers' {
 $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
 Start-Sleep -Seconds 1
 Save-Screenshot '26-backup'
-Click-Button 'Back up (2)'
+Click-Button 'Back up (3)'
 Click-Button 'Done - Close' -seconds 120
 Wait-For 'the backup in the status line' { Find-Named 'Back Up for Reinstall: * program(s) listed*; *saved in *' } | Out-Null
 $backup = Get-ChildItem ([Environment]::GetFolderPath('MyDocuments')) -Directory -Filter 'KASPAR backup *' | Select-Object -First 1
@@ -828,13 +828,20 @@ if (Test-Path $wingetFile) {
     Write-Host "winget knows $(((Get-Content $wingetFile -Raw | ConvertFrom-Json).Sources.Packages).Count) programs here."
     Remove-Item $wingetFile
 } else { Write-Host 'winget listed no programs here.' }
+# The same for the tweaks. A service that is off has to be among them, because KASPAR restores those too.
+$backupProfile = Join-Path $backup.FullName 'kaspar-profile.json'
+$saved = if (Test-Path $backupProfile) { (Get-Content $backupProfile -Raw | ConvertFrom-Json).tweaks } else { @() }
+Write-Host "Tweaks and settings in the backup: $saved"
+if ((Get-Service Spooler).StartType -eq 'Disabled' -and $saved -notcontains 'service-off-spooler') { throw 'The backup does not hold the print service.' }
+foreach ($rest in $backupProfile, (Join-Path $backup.FullName 'Power plans')) { if (Test-Path $rest) { Remove-Item $rest -Recurse } }
 Click-Button 'Open Back Up for Reinstall'
 Click-Button 'Restore...'
-Wait-For 'a restore window without anything to restore' { Find-Named 'No drivers, Wi-Fi networks or programs from a backup in *' } | Out-Null
+Wait-For 'a restore window without anything to restore' { Find-Named 'No backup with something to restore in *' } | Out-Null
 (Wait-For 'cancel button of the restore' $cancel).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-# With something in it, the newest backup is offered. It is not restored: this machine has no Wi-Fi.
+# With something in it, the newest backup is offered. Only the tweak is restored: this machine has no Wi-Fi.
 New-Item -ItemType Directory (Join-Path $backup.FullName 'Wi-Fi') | Out-Null
 Set-Content (Join-Path $backup.FullName 'Wi-Fi\test.xml') '<WLANProfile/>'
+'{"format":"kaspar-profile","version":1,"tweaks":["detailedsd"]}' | Set-Content $backupProfile
 Set-Content $wingetFile '{"Sources":[{"SourceDetails":{"Name":"winget"},"Packages":[{"PackageIdentifier":"jqlang.jq"}]}]}'
 Click-Button 'Open Back Up for Reinstall'
 Click-Button 'Restore...'
@@ -843,10 +850,28 @@ Wait-For 'the programs to restore' {
     Find-Named 'Programs' |
         Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.CheckBox' } | Select-Object -First 1
 } | Out-Null
-# Only Wi-Fi is ticked from the start; installing programs takes long.
-Wait-For 'the button to restore' { Find-Named 'Restore (1)' } | Out-Null
+# Wi-Fi and the tweak are ticked from the start; installing programs takes long.
+Wait-For 'the button to restore' { Find-Named 'Restore (2)' } | Out-Null
 Save-Screenshot '27-restore'
-(Wait-For 'cancel button of the restore' $cancel).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+$box = Wait-For 'the box for Wi-Fi' {
+    Find-Named 'Wi-Fi networks and passwords' |
+        Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.CheckBox' } | Select-Object -First 1
+}
+$box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+Click-Button 'Restore (1)'
+Click-Button 'Done - Close'
+Wait-For 'the tweak from the backup' { Find-Named 'Detailed Shutdown: * On' } | Out-Null
+Save-Screenshot '40-restore-tweaks'
+Click-Button 'Apply (1)'
+Click-Button 'Done - Close'
+Wait-For 'the restored tweak in the status line' { Find-Named 'Last run: 1/1 scripts OK*' } | Out-Null
+$policies = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+if ((Get-ItemProperty $policies).VerboseStatus -ne 1) { throw 'The tweak from the backup is not on.' }
+Start-Sleep -Seconds 1
+Click-Button 'Undo last run (1)'
+Click-Button 'Done - Close'
+Wait-For 'the undo of the restored tweak' { Find-Named 'Last revert: 1/1 scripts OK*' } | Out-Null
+Start-Sleep -Seconds 1
 
 # An old version of a small program, so there is something to update. Only this one is ticked, the others would take long.
 $installer = Invoke-Appx '(Get-AppxPackage Microsoft.DesktopAppInstaller).InstallLocation'
@@ -1053,4 +1078,24 @@ foreach ($source in $toolProfile, $exported) {
     if ((Get-Service Spooler).StartType -ne $startBefore) { throw 'The profile did not put the print service back.' }
     if ((Get-ItemProperty $cameraKeys['desktop programs']).Value -ne 'Allow') { throw 'The profile did not put the camera back.' }
 }
+# A backup with a tweak in it. The drivers are not put back, and the programs are known ones that must not be installed.
+$backupParent = Join-Path $env:TEMP 'kaspar backups'
+Run-Command "--apply `"$commandProfile`"" 0 | Out-Null
+$text = Run-Command "--backup `"$backupParent`"" 0
+if ($text -notlike '*Wi-Fi networks and passwords: left out*') { throw 'The command line does not say that passwords are left out.' }
+$backup = @(Get-ChildItem $backupParent -Directory -Filter 'KASPAR backup *')
+if ($backup.Count -ne 1) { throw "There should be one backup, not $($backup.Count)." }
+$backup = $backup[0].FullName
+if ($text -notlike "*Saved in *$(Split-Path $backup -Leaf)*") { throw 'The command line does not say where the backup is.' }
+if ((Get-Content (Join-Path $backup 'kaspar-profile.json') -Raw | ConvertFrom-Json).tweaks -notcontains 'detailedsd') { throw 'The backup does not hold the tweak.' }
+if (Test-Path (Join-Path $backup 'Wi-Fi')) { throw 'The backup holds passwords nobody asked for.' }
+Run-Command "--revert `"$commandProfile`"" 0 | Out-Null
+foreach ($rest in 'Drivers', 'Power plans') { if (Test-Path (Join-Path $backup $rest)) { Remove-Item (Join-Path $backup $rest) -Recurse } }
+Set-Content (Join-Path $backup 'winget.json') '{"Sources":[{"SourceDetails":{"Name":"winget"},"Packages":[{"PackageIdentifier":"jqlang.jq"}]}]}'
+$text = Run-Command "--restore `"$backupParent`"" 0
+if ($text -notlike '*Programs: left out*') { throw 'The command line does not say that programs are left out.' }
+if ($text -notlike '*Detailed Shutdown: turned on*') { throw 'The command line did not restore the tweak.' }
+if ((Run-Command '--list' 0) -notmatch '(?m)^On +detailedsd ') { throw 'The restored tweak is not on.' }
+Run-Command "--revert `"$commandProfile`"" 0 | Out-Null
+Run-Command "--restore `"$env:TEMP\no-such-folder`"" 2 | Out-Null
 Run-Command '--apply no-such-file.json' 2 | Out-Null
