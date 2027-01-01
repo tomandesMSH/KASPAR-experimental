@@ -6,14 +6,16 @@ using KASPAR.Services.Tweaks;
 namespace KASPAR.Services;
 
 /// <summary>
-/// Turns the tweaks of a profile on or off and makes and restores backups without a window, for scripts that set up a PC.
+/// Turns the tweaks of a profile on or off, makes and restores backups and checks the security without a window, for
+/// scripts that set up or look after a PC.
 /// A profile holds known ids only, so this can do nothing the window could not do.
 /// </summary>
 internal sealed class CommandLine(
     IReadOnlyList<ScriptDefinition> scripts, IRegistryReader registry, int windowsBuild, TextWriter output,
     Func<AppliedTweakStore> applied, Func<HistoryStore> history, Func<OriginalValueStore> originals, Func<string?> findObstacle,
     Func<IReadOnlyList<ScriptDefinition>> findToolChanges, IReadOnlyList<ScriptDefinition> toolSettings,
-    Func<IReadOnlyList<BackupPart>> partsToSave, Func<string, IReadOnlyList<BackupPart>> partsToRestore)
+    Func<IReadOnlyList<BackupPart>> partsToSave, Func<string, IReadOnlyList<BackupPart>> partsToRestore,
+    Func<IReadOnlyList<SecurityPart>> checkSecurity)
 {
     /// <summary>Exit codes. A tweak that this PC does not have is no failure, so one profile fits different PCs.</summary>
     public const int Done = 0, SomeFailed = 1, NotStarted = 2;
@@ -36,12 +38,14 @@ internal sealed class CommandLine(
         KASPAR.exe --restore <folder>    Puts back the backup in this folder, or else the newest one directly
                                          inside it, and turns on the tweaks and settings in it. With --all
                                          after it also installs the programs. Only use a backup of your own
+        KASPAR.exe --check               Shows what Security Check finds and changes nothing. The exit code is 1
+                                         if there is a problem or something could not be checked
         KASPAR.exe --list                Lists all tweaks with their state
 
         <profile> is a file from Export Profile, or the name of a preset:
         """;
 
-    private static readonly string[] Commands = ["--apply", "--revert", "--revert-all", "--reapply", "--export", "--backup", "--restore", "--list", "--help"];
+    private static readonly string[] Commands = ["--apply", "--revert", "--revert-all", "--reapply", "--export", "--backup", "--restore", "--check", "--list", "--help"];
 
     private const string All = "--all";
 
@@ -60,7 +64,7 @@ internal sealed class CommandLine(
             ScriptCatalog.Categories.SelectMany(c => c.Scripts).ToList(), new SystemRegistryReader(), WindowsBuild.Number, Console.Out,
             () => new AppliedTweakStore(AppliedTweakStore.DefaultPath), () => new HistoryStore(HistoryStore.DefaultPath),
             () => OriginalValueStore.Default, FindObstacle, ToolChanges.Find, ToolSettings.All,
-            () => PcBackup.ToSave(new SystemRegistry()), PcBackup.ToRestore).Execute(args);
+            () => PcBackup.ToSave(new SystemRegistry()), PcBackup.ToRestore, CheckSecurity).Execute(args);
     }
 
     internal int Execute(IReadOnlyList<string> args)
@@ -76,6 +80,8 @@ internal sealed class CommandLine(
                 case ("--list", 1):
                     List();
                     return Done;
+                case ("--check", 1):
+                    return Check();
                 case ("--reapply", 1):
                     return IsBlocked() ? NotStarted : Reapply();
                 case ("--revert-all", 1):
@@ -128,6 +134,38 @@ internal sealed class CommandLine(
             output.WriteLine($"{shown,-8} {s.Id,-18} {s.Name}");
         }
     }
+
+    /// <summary>Only reads, so it also runs while KASPAR is open and needs no administrator rights for most of it.</summary>
+    private int Check()
+    {
+        var parts = checkSecurity();
+        foreach (var part in parts)
+        {
+            output.WriteLine(part.Title);
+            foreach (var finding in part.Findings)
+            {
+                var level = !finding.WasChecked ? "UNKNOWN" : finding.Level switch
+                {
+                    SecurityLevel.Problem => "PROBLEM",
+                    SecurityLevel.Note => "Note",
+                    _ => "OK",
+                };
+                output.WriteLine($"  {level,-8} {OnOneLine(finding.Name)}: {OnOneLine(finding.Detail)}");
+            }
+        }
+        var all = parts.SelectMany(p => p.Findings).ToList();
+        var problems = all.Count(f => f.Level == SecurityLevel.Problem);
+        var unknown = all.Count(f => !f.WasChecked);
+        output.WriteLine($"Done: {problems} problem(s), {unknown} not checked. This does not replace a virus scan.");
+        if (all.Any(f => f.Fix is not null))
+        {
+            output.WriteLine("Open Security Check in the window to change what it can turn off or on.");
+        }
+        return problems + unknown == 0 ? Done : SomeFailed;
+    }
+
+    /// <summary>Parts of the text come from whoever changed the PC, and must not look like lines of KASPAR or control the terminal.</summary>
+    private static string OnOneLine(string text) => string.Concat(text.Select(c => char.IsControl(c) ? ' ' : c));
 
     private int Export(string path)
     {
@@ -421,18 +459,27 @@ internal sealed class CommandLine(
         {
             return "This needs administrator rights. Run it from a terminal that was started as administrator.";
         }
+        // Both would write the values saved for Revert.
+        return FindUserObstacle() ?? (SingleInstance.ClaimWithoutWindow() ? null : "KASPAR is open. Close it and try again.");
+    }
+
+    /// <summary>Why the settings of the user are not those of the person at this PC, or null.</summary>
+    private static string? FindUserObstacle()
+    {
         using var self = WindowsIdentity.GetCurrent();
         if (SignedInUser.Other is { Sid: null } user)
         {
-            return $"KASPAR cannot reach the settings of {user.Name}, who is signed in, and would change those of {self.Name}.";
+            return $"KASPAR cannot reach the settings of {user.Name}, who is signed in, and would use those of {self.Name}.";
         }
-        if (self.IsSystem && SignedInUser.Other is null)
-        {
-            return "Nobody is signed in to this session, so there are no user settings to change. Run it as the user.";
-        }
-        // Both would write the values saved for Revert.
-        return SingleInstance.ClaimWithoutWindow() ? null : "KASPAR is open. Close it and try again.";
+        return self.IsSystem && SignedInUser.Other is null
+            ? "Nobody is signed in to this session, so there are no user settings. Run it as the user."
+            : null;
     }
+
+    private static IReadOnlyList<SecurityPart> CheckSecurity() =>
+        FindUserObstacle() is { } obstacle
+            ? [.. SecurityCheck.Read(), new("This user", [SecurityFinding.NotChecked("Settings of the user", obstacle)])]
+            : SecurityCheck.Read();
 
     /// <summary>A program with windows has no console of its own. Output that goes to a file or another program works anyway.</summary>
     private static void UseConsoleOfCaller()

@@ -14,6 +14,7 @@ public sealed class CommandLineTests : IDisposable
     private readonly List<ScriptDefinition> _toolChanges = [];
     private readonly List<ScriptDefinition> _toolSettings = [];
     private readonly List<BackupPart> _parts = [];
+    private IReadOnlyList<SecurityPart> _security = [];
     private string? _obstacle;
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
@@ -39,7 +40,7 @@ public sealed class CommandLineTests : IDisposable
 
     private int Run(params string[] args) => new CommandLine(
         _scripts, new FakeRegistry(), 19045, _output, () => Applied, () => History, () => Originals, () => _obstacle,
-        () => _toolChanges, _toolSettings, () => _parts, _ => _parts).Execute(args);
+        () => _toolChanges, _toolSettings, () => _parts, _ => _parts, () => _security).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -430,6 +431,34 @@ public sealed class CommandLineTests : IDisposable
     }
 
     [Fact]
+    public void Check_shows_every_finding_and_changes_nothing()
+    {
+        // Somebody who looks does not have to close KASPAR.
+        _obstacle = "KASPAR is open.";
+        _security =
+        [
+            new("Protection", [new("Firewall", SecurityLevel.Good, "On"), new("Remote Desktop", SecurityLevel.Note, "On")]),
+            new("Changed", [new("bad\u001b[2J", SecurityLevel.Problem, "runs\r\n  OK  x", new(true, () => Assert.Fail("It must only look.")))]),
+        ];
+        Assert.Equal(CommandLine.SomeFailed, Run("--check"));
+        var lines = _output.ToString().Split(Environment.NewLine);
+        Assert.Equal(
+            ["Protection", "  OK       Firewall: On", "  Note     Remote Desktop: On", "Changed", "  PROBLEM  bad [2J: runs    OK  x"], lines[..5]);
+        Assert.StartsWith("Done: 1 problem(s), 0 not checked.", lines[5]);
+        Assert.Empty(History.Entries);
+    }
+
+    [Fact]
+    public void Check_fails_only_for_problems_and_for_what_it_could_not_look_at()
+    {
+        _security = [new("a", [new("b", SecurityLevel.Note, "c")])];
+        Assert.Equal(CommandLine.Done, Run("--check"));
+        _security = [new("a", [SecurityFinding.NotChecked("Exclusions", "no access")])];
+        Assert.Equal(CommandLine.SomeFailed, Run("--check"));
+        Assert.Contains("UNKNOWN  Exclusions: Could not be checked: no access", _output.ToString());
+    }
+
+    [Fact]
     public void List_shows_ids_and_states()
     {
         Add("a", TweakState.On);
@@ -444,6 +473,7 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("--apply", "no-such-file.json")]
     [InlineData("--apply", "")]
     [InlineData("--list", "x")]
+    [InlineData("--check", "x")]
     [InlineData("--reapply", "x")]
     [InlineData("--revert-all", "x")]
     [InlineData("--backup")]
