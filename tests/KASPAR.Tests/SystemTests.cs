@@ -616,8 +616,34 @@ public sealed class SystemTests : IDisposable
     }
 
     [SystemFact]
+    public void A_hijacked_program_start_and_a_forced_extension_are_found_and_put_back()
+    {
+        // Nothing may look hijacked on a PC where nothing is.
+        Assert.Equal(SecurityLevel.Good, Finding("Start of programs").Level);
+        // Not .exe, because a test that is stopped halfway would leave a PC on which nothing starts.
+        const string start = "Start of .com files for this user", extension = "Microsoft Edge extension kasparcheck";
+        var open = $@"{SecurityCheck.Classes}\comfile\shell\open\command";
+        var extensions = $@"{BrowserPolicies.Browsers[0].Path}\{BrowserPolicies.Extensions}";
+        try
+        {
+            _registry.WriteValue(RegistryHive.CurrentUser, open, "", "cmd.exe");
+            _registry.WriteValue(RegistryHive.LocalMachine, extensions, "987", "kasparcheck;https://example.com/crx");
+            Assert.Equal(SecurityLevel.Problem, Finding(extension).Level);
+            Finding(start).Fix!.Run();
+            Finding(extension).Fix!.Run();
+            Assert.Null(_registry.ReadValue(RegistryHive.CurrentUser, open, ""));
+            Assert.DoesNotContain(SecurityCheck.Read().SelectMany(p => p.Findings), f => f.Name is start or extension);
+        }
+        finally
+        {
+            _registry.DeleteValue(RegistryHive.CurrentUser, open, "");
+            _registry.DeleteValue(RegistryHive.LocalMachine, extensions, "987");
+        }
+    }
+
+    [SystemFact]
     public void The_security_of_this_PC_can_be_checked() =>
-        Assert.DoesNotContain(SecurityCheck.Read().SelectMany(p => p.Findings), f => f.Detail.StartsWith("Could not be checked"));
+        Assert.DoesNotContain(SecurityCheck.Read().SelectMany(p => p.Findings), f => !f.WasChecked);
 
     [SystemFact]
     public void Installed_programs_can_be_listed() => Assert.NotEmpty(PcBackup.Programs(_registry));

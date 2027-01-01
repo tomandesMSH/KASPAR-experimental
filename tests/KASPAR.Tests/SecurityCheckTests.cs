@@ -22,6 +22,25 @@ public class SecurityCheckTests
     }
 
     [Fact]
+    public void A_policy_against_Defender_is_removed()
+    {
+        Pc(SecurityCheck.DefenderPolicy, "DisableAntiSpyware", 0);
+        Pc(SecurityCheck.DefenderPolicy, "PUAProtection", 1);
+        Assert.Empty(SecurityCheck.DefenderTurnedOff(_registry, null));
+
+        Pc(SecurityCheck.DefenderPolicy, "DisableAntiSpyware", 1);
+        Pc($@"{SecurityCheck.DefenderPolicy}\Real-Time Protection", "DisableRealtimeMonitoring", 1);
+        Assert.Equal(SecurityLevel.Note, Assert.Single(SecurityCheck.DefenderTurnedOff(_registry, ProtectionHealth.Good)).Level);
+        var finding = Assert.Single(SecurityCheck.DefenderTurnedOff(_registry, ProtectionHealth.Poor));
+        Assert.Equal(SecurityLevel.Problem, finding.Level);
+        Assert.Contains("(DisableAntiSpyware, DisableRealtimeMonitoring)", finding.Detail);
+
+        finding.Fix!.Run();
+        Assert.Empty(SecurityCheck.DefenderTurnedOff(_registry, ProtectionHealth.Poor));
+        Assert.Equal(1, Pc(SecurityCheck.DefenderPolicy, "PUAProtection"));
+    }
+
+    [Fact]
     public void Firewall_is_a_problem_only_if_nobody_does_its_work()
     {
         Assert.Equal(SecurityLevel.Good, SecurityCheck.FirewallState(_registry, null).Level);
@@ -246,6 +265,67 @@ public class SecurityCheckTests
         found[0].Fix!.Run();
         Assert.Equal("taskmgr.exe", Assert.Single(SecurityCheck.ReplacedPrograms(_registry)).Name);
         Assert.Equal(0, Pc($@"{SecurityCheck.ProgramOptions}\SetHC.exe", "GlobalFlag"));
+    }
+
+    private const string Open = @"shell\open\command";
+
+    [Fact]
+    public void Programs_that_start_themselves_are_fine()
+    {
+        Assert.Equal(SecurityLevel.Good, Assert.Single(SecurityCheck.ProgramStart(_registry)).Level);
+        foreach (var (ending, kind) in new[] { (".exe", "exefile"), (".com", "ComFile"), (".bat", "batfile"), (".cmd", "cmdfile") })
+        {
+            Pc($@"{SecurityCheck.Classes}\{ending}", "", kind);
+            Pc($@"{SecurityCheck.Classes}\{kind}\{Open}", "", "\"%1\" %*");
+        }
+        // Windows has these for all users.
+        Pc($@"{SecurityCheck.Classes}\mscfile\{Open}", "", @"%SystemRoot%\system32\mmc.exe ""%1"" %*");
+        Pc($@"{SecurityCheck.Classes}\ms-settings\{Open}", "DelegateExecute", "{4ed3a719-cea8-4bd9-910d-e252f997afc2}");
+        Assert.Equal(SecurityLevel.Good, Assert.Single(SecurityCheck.ProgramStart(_registry)).Level);
+    }
+
+    [Fact]
+    public void A_program_that_starts_with_every_other_one_is_found_and_taken_out()
+    {
+        void Mine(string path, string name, object value) =>
+            _registry.Values[(RegistryHive.CurrentUser, $@"{SecurityCheck.Classes}\{path}", name)] = value;
+        Pc($@"{SecurityCheck.Classes}\exefile\{Open}", "", "C:\\bad.exe \"%1\" %*");
+        Pc($@"{SecurityCheck.Classes}\.bat", "", "txtfile");
+        Mine(".exe", "", "badfile");
+        Mine($@"exefile\{Open}", "", "bad.exe");
+        Mine($@"ms-settings\{Open}", "", "cmd.exe");
+        Mine($@"ms-settings\{Open}", "DelegateExecute", "");
+
+        var found = SecurityCheck.ProgramStart(_registry);
+        Assert.Equal(5, found.Count);
+        Assert.Equal(5, found.Select(f => f.Name).Distinct().Count());
+        Assert.All(found, f => Assert.Equal(SecurityLevel.Problem, f.Level));
+
+        foreach (var finding in found) finding.Fix!.Run();
+        Assert.Equal(SecurityLevel.Good, Assert.Single(SecurityCheck.ProgramStart(_registry)).Level);
+        Assert.Equal("\"%1\" %*", Pc($@"{SecurityCheck.Classes}\exefile\{Open}", ""));
+        Assert.Equal("batfile", Pc($@"{SecurityCheck.Classes}\.bat", ""));
+        Assert.DoesNotContain(_registry.Values.Keys, k => k.Item1 == RegistryHive.CurrentUser);
+    }
+
+    [Fact]
+    public void A_library_for_every_program_counts_only_while_Windows_loads_it()
+    {
+        Pc(SecurityCheck.LoadedLibraries, "AppInit_DLLs", "");
+        Pc(SecurityCheck.LoadedLibraries, "LoadAppInit_DLLs", 1);
+        Pc(SecurityCheck.LoadedLibraries32, "AppInit_DLLs", "bad.dll");
+        Pc(SecurityCheck.LoadedLibraries32, "LoadAppInit_DLLs", 0);
+        Assert.Equal(SecurityLevel.Good, Assert.Single(SecurityCheck.LibrariesForAll(_registry)).Level);
+
+        Pc(SecurityCheck.LoadedLibraries32, "LoadAppInit_DLLs", 1);
+        var finding = Assert.Single(SecurityCheck.LibrariesForAll(_registry));
+        Assert.Equal(SecurityLevel.Note, finding.Level);
+        Assert.Contains("bad.dll", finding.Detail);
+
+        finding.Fix!.Run();
+        Assert.Equal(SecurityLevel.Good, Assert.Single(SecurityCheck.LibrariesForAll(_registry)).Level);
+        // The list stays, so it can be turned on again by hand.
+        Assert.Equal("bad.dll", Pc(SecurityCheck.LoadedLibraries32, "AppInit_DLLs"));
     }
 
     [Fact]

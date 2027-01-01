@@ -17,7 +17,14 @@ internal enum SecurityLevel
 internal sealed record SecurityFix(bool IsOn, Action Run, bool NeedsRestart = false);
 
 /// <param name="Fix">Null if there is nothing to change, or if KASPAR cannot do it.</param>
-internal sealed record SecurityFinding(string Name, SecurityLevel Level, string Detail, SecurityFix? Fix = null);
+internal sealed record SecurityFinding(string Name, SecurityLevel Level, string Detail, SecurityFix? Fix = null)
+{
+    /// <summary>False if Windows did not let KASPAR look, so nobody knows whether it is fine.</summary>
+    public bool WasChecked { get; init; } = true;
+
+    public static SecurityFinding NotChecked(string name, string reason) =>
+        new(name, SecurityLevel.Note, $"Could not be checked: {reason}") { WasChecked = false };
+}
 
 internal sealed record SecurityPart(string Title, IReadOnlyList<SecurityFinding> Findings);
 
@@ -42,6 +49,10 @@ internal static class SecurityCheck
     internal const string SecureBoot = @"SYSTEM\CurrentControlSet\Control\SecureBoot";
     internal const string DefenderExclusions = @"SOFTWARE\Microsoft\Windows Defender\Exclusions";
     internal const string DefenderExclusionsPolicy = @"SOFTWARE\Policies\Microsoft\Windows Defender\Exclusions";
+    internal const string DefenderPolicy = @"SOFTWARE\Policies\Microsoft\Windows Defender";
+    internal const string LoadedLibraries = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows";
+    internal const string LoadedLibraries32 = @"SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Windows";
+    internal const string Classes = @"SOFTWARE\Classes";
     internal const string ProgramOptions = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
     internal const string CommandPromptPolicy = @"Software\Policies\Microsoft\Windows\System";
     internal const string Internet = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
@@ -58,6 +69,7 @@ internal static class SecurityCheck
             new("Protection",
             [
                 .. Try("Virus protection", () => [VirusProtection(Health(AntivirusProvider))]),
+                .. Try("Policy against Microsoft Defender", () => DefenderTurnedOff(registry, Health(AntivirusProvider))),
                 .. Try("Firewall", () => [FirewallState(registry, Health(FirewallProvider))]),
                 .. Try("Administrator prompt", () => [AdministratorPrompt(registry)]),
                 .. Try("Secure Boot", () => SecureBootState(registry)),
@@ -72,11 +84,14 @@ internal static class SecurityCheck
             [
                 .. Try("Start of the desktop", () => DesktopStart(registry, windows)),
                 .. Try("Replaced programs", () => ReplacedPrograms(registry)),
+                .. Try("Start of programs", () => ProgramStart(registry)),
+                .. Try("Loaded into every program", () => LibrariesForAll(registry)),
                 .. Try("Tools of Windows", () => BlockedTools(registry)),
             ]),
             new("Where websites go",
             [
                 .. Try("Proxy", () => Proxies(registry)),
+                .. Try("Browsers", () => BrowserPolicies.Read(registry)),
                 .. Try("Hosts file", () =>
                 {
                     var path = HostsFile.PathOf(registry);
@@ -99,7 +114,7 @@ internal static class SecurityCheck
         }
         catch (Exception ex)
         {
-            return [new(name, SecurityLevel.Note, $"Could not be checked: {ex.Message}")];
+            return [SecurityFinding.NotChecked(name, ex.Message)];
         }
     }
 
@@ -112,9 +127,34 @@ internal static class SecurityCheck
         {
             ProtectionHealth.Good => new(name, SecurityLevel.Good, "On and up to date"),
             ProtectionHealth.Poor or ProtectionHealth.Snoozed =>
-                new(name, SecurityLevel.Problem, "Off or out of date. Open Windows Security below to see what is wrong."),
-            _ => new(name, SecurityLevel.Note, "Windows does not say whether it is on. Look in Windows Security below."),
+                new(name, SecurityLevel.Problem, "Off or out of date. Open Windows Security to see what is wrong."),
+            _ => new(name, SecurityLevel.Note, "Windows does not say whether it is on. Look in Windows Security."),
         };
+    }
+
+    private static readonly (string Path, string Name)[] DefenderSwitches =
+    [
+        (DefenderPolicy, "DisableAntiSpyware"),
+        (DefenderPolicy, "DisableAntiVirus"),
+        ($@"{DefenderPolicy}\Real-Time Protection", "DisableRealtimeMonitoring"),
+        ($@"{DefenderPolicy}\Real-Time Protection", "DisableBehaviorMonitoring"),
+        ($@"{DefenderPolicy}\Real-Time Protection", "DisableOnAccessProtection"),
+        ($@"{DefenderPolicy}\Real-Time Protection", "DisableScanOnRealtimeEnable"),
+        ($@"{DefenderPolicy}\Real-Time Protection", "DisableIOAVProtection"),
+    ];
+
+    /// <summary>Windows Security shows its switches as locked then, so the user cannot turn the protection on there.</summary>
+    /// <param name="health">Good if another program does the work, or if Windows ignores the policy.</param>
+    internal static IReadOnlyList<SecurityFinding> DefenderTurnedOff(IRegistry registry, ProtectionHealth? health)
+    {
+        var set = DefenderSwitches.Where(s => Number(registry, s.Path, s.Name) is not (null or 0)).ToList();
+        return set.Count == 0 ? [] :
+        [
+            new("Policy against Microsoft Defender", health == ProtectionHealth.Good ? SecurityLevel.Note : SecurityLevel.Problem,
+                $"A policy turns off Microsoft Defender or parts of it ({string.Join(", ", set.Select(s => s.Name))}). "
+                + "Viruses and some tweak programs do this. An organization can do it too, and then it comes back.",
+                new(true, () => set.ForEach(s => registry.DeleteValue(RegistryHive.LocalMachine, s.Path, s.Name)), NeedsRestart: true)),
+        ];
     }
 
     /// <param name="health">Also good if another firewall does the work.</param>
@@ -405,6 +445,87 @@ internal static class SecurityCheck
         return findings.Count > 0
             ? findings.OrderByDescending(f => f.Level).ToList()
             : [new("Replaced programs", SecurityLevel.Good, "None. Every program starts itself")];
+    }
+
+    private const string StartItself = "\"%1\" %*";
+
+    /// <summary>The kinds of files that are programs, with what Windows calls each kind.</summary>
+    private static readonly (string Ending, string Kind)[] ProgramKinds =
+        [(".exe", "exefile"), (".com", "comfile"), (".bat", "batfile"), (".cmd", "cmdfile")];
+
+    /// <summary>Windows opens these with administrator rights and without asking, and looks at the settings of the user first.</summary>
+    private static readonly string[] TrustedKinds = ["ms-settings", "mscfile"];
+
+    /// <summary>What Windows runs when a program is opened. Whatever is put there starts with every program.</summary>
+    internal static IReadOnlyList<SecurityFinding> ProgramStart(IRegistry registry)
+    {
+        const string command = @"shell\open\command";
+        const string advice = " Viruses do this. Turning it off goes back to the way of Windows.";
+        var findings = new List<SecurityFinding>();
+        foreach (var hive in new[] { RegistryHive.LocalMachine, RegistryHive.CurrentUser })
+        {
+            var who = hive == RegistryHive.LocalMachine ? "all users" : "this user";
+            // A normal PC has nothing here for the user, and then the one of all users counts.
+            void PutBack(string path, string normal)
+            {
+                if (hive == RegistryHive.LocalMachine)
+                {
+                    registry.WriteValue(hive, path, "", normal);
+                }
+                else
+                {
+                    registry.DeleteValue(hive, path, "");
+                }
+            }
+
+            foreach (var (ending, kind) in ProgramKinds)
+            {
+                var type = $@"{Classes}\{ending}";
+                if (registry.ReadValue(hive, type, "") is string { Length: > 0 } other && !other.Equals(kind, StringComparison.OrdinalIgnoreCase))
+                {
+                    findings.Add(new($"Kind of {ending} files for {who}", SecurityLevel.Problem,
+                        $"Windows treats them as {other} instead of programs." + advice, new(true, () => PutBack(type, kind))));
+                }
+                var open = $@"{Classes}\{kind}\{command}";
+                if (registry.ReadValue(hive, open, "") is string { Length: > 0 } run && run.Trim() != StartItself)
+                {
+                    findings.Add(new($"Start of {ending} files for {who}", SecurityLevel.Problem,
+                        $"Windows runs {run} whenever one is opened." + advice, new(true, () => PutBack(open, StartItself))));
+                }
+            }
+        }
+        foreach (var kind in TrustedKinds)
+        {
+            var path = $@"{Classes}\{kind}\{command}";
+            if (registry.ReadValue(RegistryHive.CurrentUser, path, "") is string { Length: > 0 } run)
+            {
+                findings.Add(new($"Start of {kind} for this user", SecurityLevel.Problem,
+                    $"Parts of Windows run {run} instead of their own program. Viruses get administrator rights like this without a question.",
+                    new(true, () =>
+                    {
+                        registry.DeleteValue(RegistryHive.CurrentUser, path, "");
+                        registry.DeleteValue(RegistryHive.CurrentUser, path, "DelegateExecute");
+                    })));
+            }
+        }
+        return findings.Count > 0 ? findings : [new("Start of programs", SecurityLevel.Good, "Nothing else starts with them")];
+    }
+
+    /// <summary>An old way to get into every program that has a window.</summary>
+    internal static IReadOnlyList<SecurityFinding> LibrariesForAll(IRegistry registry)
+    {
+        const string name = "Loaded into every program";
+        var found = new[] { LoadedLibraries, LoadedLibraries32 }
+            .Select(path => (Path: path, Files: registry.ReadValue(RegistryHive.LocalMachine, path, "AppInit_DLLs") as string))
+            .Where(l => !string.IsNullOrWhiteSpace(l.Files) && Number(registry, l.Path, "LoadAppInit_DLLs") is not (null or 0))
+            .ToList();
+        return found.Count == 0 ? [new(name, SecurityLevel.Good, "Nothing")] :
+        [
+            new(name, SecurityLevel.Note,
+                $"Windows loads {string.Join(" and ", found.Select(l => l.Files!.Trim()).Distinct(StringComparer.OrdinalIgnoreCase))} into every program "
+                + "with a window, unless Secure Boot is on. Some old drivers and tools need this, and viruses use it. Turn it off if you do not know it.",
+                new(true, () => found.ForEach(l => registry.WriteValue(RegistryHive.LocalMachine, l.Path, "LoadAppInit_DLLs", 0)), NeedsRestart: true)),
+        ];
     }
 
     /// <summary>Viruses block these so that nobody can stop them.</summary>
