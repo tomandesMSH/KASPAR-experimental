@@ -14,6 +14,7 @@ public sealed class ToolSettingsTests : IDisposable
 
     private readonly string _dir = Directory.CreateTempSubdirectory("kaspar").FullName;
     private readonly FakeRegistry _registry = new();
+    private readonly FakeTasks _tasks;
     private readonly OriginalValueStore _originals;
     private readonly IReadOnlyList<ScriptDefinition> _settings;
     private List<DnsAdapter> _adapters =
@@ -23,13 +24,14 @@ public sealed class ToolSettingsTests : IDisposable
     public ToolSettingsTests()
     {
         _originals = new(Path.Combine(_dir, "original.json"));
+        _tasks = new(Path.Combine(_dir, "tasks"));
         _settings = Create(26100);
     }
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
     private IReadOnlyList<ScriptDefinition> Create(int build) => ToolSettings.Create(
-        _registry, _originals, Run, build, () => _adapters.ToList(),
+        _registry, _originals, Run, _tasks.Folder, build, () => _adapters.ToList(),
         (adapter, setting) =>
         {
             DnsServers.Set(adapter, setting, (_, _, _) => { }, _originals);
@@ -43,7 +45,7 @@ public sealed class ToolSettingsTests : IDisposable
         {
             _registry.Values[(RegistryHive.LocalMachine, Services + id, "Start")] = start switch { "disabled" => 4, "demand" => 3, _ => 2 };
         }
-        return 0;
+        return tool == "schtasks.exe" ? _tasks.Run(tool, arguments) : 0;
     }
 
     private void Install(string id, int start) => _registry.Values[(RegistryHive.LocalMachine, Services + id, "Start")] = start;
@@ -54,7 +56,8 @@ public sealed class ToolSettingsTests : IDisposable
     public void The_ids_stay_the_same_because_they_are_in_the_files_of_users() => Assert.Equal(
         ["service-off-diagtrack", "service-off-wersvc", "service-off-lfsvc", "service-off-mapsbroker", "service-off-retaildemo",
             "service-off-remoteregistry", "service-off-xblauthmanager", "service-off-wmpnetworksvc", "service-off-fax", "service-off-spooler",
-            "service-off-wsearch", "service-off-sysmain", "permission-off-camera", "permission-off-camera-desktop", "permission-off-microphone",
+            "service-off-wsearch", "service-off-sysmain", "task-off-compatibility", "task-off-experience", "task-off-drivedata", "task-off-feedback",
+            "task-off-errorreports", "permission-off-camera", "permission-off-camera-desktop", "permission-off-microphone",
             "permission-off-microphone-desktop", "permission-off-location", "permission-off-location-desktop", "dns-cloudflare",
             "dns-cloudflare-security", "dns-quad9", "dns-adguard", "dns-google"],
         _settings.Select(s => s.Id));
@@ -98,6 +101,30 @@ public sealed class ToolSettingsTests : IDisposable
         Assert.Equal("Allow", _registry.Values[(RegistryHive.CurrentUser, Camera, "Value")]);
         Assert.Equal([DnsSetting.Automatic, own], _adapters.Select(a => a.Setting));
         Assert.DoesNotContain(_settings, s => s.HasSavedChange!(_originals));
+    }
+
+    [Fact]
+    public void Telemetry_tasks_are_exported_imported_and_put_back()
+    {
+        _tasks.Add(FakeTasks.Consolidator, enabled: true);
+        _tasks.Add(FakeTasks.UsbCeip, enabled: false);
+        _tasks.Add(FakeTasks.QueueReporting, enabled: false);
+        Assert.Equal(["task-off-errorreports"], TweakProfile.FromCurrentState(_settings, _registry).Tweaks);
+
+        var plan = TweakProfile.FromIds(["task-off-experience", "task-off-errorreports", "task-off-drivedata"]).Plan(_settings, _registry, 26100);
+        Assert.Equal(["task-off-errorreports"], plan.AlreadyOn.Select(t => t.Script.Id));
+        Assert.Single(plan.NotOnThisPc);
+        Assert.Single(plan.ToTurnOn).Script.Apply!();
+
+        Assert.False(_tasks.IsOn(FakeTasks.Consolidator));
+        Assert.True(Setting("task-off-experience").HasSavedChange!(_originals));
+        Assert.False(Setting("task-off-errorreports").HasSavedChange!(_originals));
+
+        Setting("task-off-experience").Revert!();
+        Setting("task-off-errorreports").Revert!();
+        Assert.True(_tasks.IsOn(FakeTasks.Consolidator));
+        Assert.False(_tasks.IsOn(FakeTasks.UsbCeip));
+        Assert.False(_tasks.IsOn(FakeTasks.QueueReporting));
     }
 
     [Fact]

@@ -4,7 +4,7 @@ using KASPAR.Models;
 namespace KASPAR.Services.Tweaks;
 
 /// <summary>
-/// What a profile can hold besides the tweaks of the catalog: services that are off, permissions that are off for all apps
+/// What a profile can hold besides the tweaks of the catalog: services and telemetry tasks that are off, permissions that are off for all apps
 /// or for desktop programs, and the DNS provider. Each is a fixed entry with its own id, so a profile still cannot bring
 /// any values of its own. Left out is what only makes sense on one PC, such as startup apps or servers in the own network.
 /// </summary>
@@ -15,16 +15,17 @@ internal static class ToolSettings
 
     public static IReadOnlyList<ScriptDefinition> All { get; } = Create(
         new SystemRegistry(), OriginalValueStore.Default,
-        (tool, arguments) => SystemCommand.Run(tool, arguments, TimeSpan.FromMinutes(2)), WindowsBuild.Number,
+        (tool, arguments) => SystemCommand.Run(tool, arguments, TimeSpan.FromMinutes(2)), WindowsTasks.Folder, WindowsBuild.Number,
         DnsServers.ConnectedAdapters, DnsServers.Set, servers => DnsProbe.AnswersAsync(servers).GetAwaiter().GetResult(),
         DnsServers.ForgetAnswers);
 
     internal static IReadOnlyList<ScriptDefinition> Create(
-        IRegistry registry, OriginalValueStore originals, PcBackup.Runner run, int build,
+        IRegistry registry, OriginalValueStore originals, PcBackup.Runner run, string taskFolder, int build,
         Func<IReadOnlyList<DnsAdapter>> adapters, Action<DnsAdapter, DnsSetting> setDns,
         Func<IReadOnlyList<string>, bool> answers, Action forgetAnswers) =>
     [
         .. WindowsServices.Known.Select(s => Service(s, registry, originals, run)),
+        .. WindowsTasks.Known.Select(t => Task(t, taskFolder, originals, run)),
         .. AppPermissions.Names.SelectMany(name => new[] { false, true }, (name, desktop) => Permission(name, desktop, registry, originals, build)),
         .. DnsServers.Providers.Select(p => Dns(p, originals, adapters, setDns, answers, forgetAnswers)),
     ];
@@ -52,6 +53,19 @@ internal static class ToolSettings
                 throw new NotVisibleYetException("It starts after a restart.");
             }
         },
+    };
+
+    private static ScriptDefinition Task(WindowsTask task, string folder, OriginalValueStore originals, PcBackup.Runner run) => new()
+    {
+        IsToolSetting = true,
+        Id = "task-off-" + task.Id,
+        Name = $"Background Services: turn off {task.Name}",
+        Description = task.Description,
+        Tag = ScriptTag.Moderate,
+        Detect = _ => WindowsTasks.List(folder).FirstOrDefault(t => t.Task == task) is { } state ? OnIf(!state.IsOn) : TweakState.Unknown,
+        Apply = () => WindowsTasks.Set(task, false, folder, originals, run),
+        HasSavedChange = saved => WindowsTasks.TurnedOff(folder, saved).Contains(task),
+        Revert = () => WindowsTasks.PutBack(task, folder, originals, run),
     };
 
     private static ScriptDefinition Permission(string name, bool desktop, IRegistry registry, OriginalValueStore originals, int build)

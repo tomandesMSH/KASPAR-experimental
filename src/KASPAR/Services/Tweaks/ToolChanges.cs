@@ -6,7 +6,7 @@ namespace KASPAR.Services.Tweaks;
 
 /// <summary>
 /// The changes made with the tools that KASPAR knows how to take back, so they can be undone together with the tweaks: services
-/// that are off, paused updates, the version Windows stays on, the region, the DNS servers, the power plan, what may wake the
+/// and telemetry tasks that are off, paused updates, the version Windows stays on, the region, the DNS servers, the power plan, what may wake the
 /// PC, Windows features, and the switches for startup apps, app permissions and right-click menu items. Each is listed only
 /// while it is still in place.
 /// </summary>
@@ -28,6 +28,7 @@ internal static class ToolChanges
         },
         StartupApps.List,
         (tool, arguments) => SystemCommand.Run(tool, arguments, TimeSpan.FromMinutes(2)),
+        WindowsTasks.Folder,
         new PowerAndFeatures(
             PowerPlanManager.List, PowerPlanManager.Activate, PowerPlanManager.Restore, SleepWake.Timers, SleepWake.SetTimers,
             SleepWake.Devices, SleepWake.SetDevice, OptionalFeatures.List, (feature, on) => OptionalFeatures.Set(feature, on, _ => { })));
@@ -36,7 +37,7 @@ internal static class ToolChanges
     internal static IReadOnlyList<ScriptDefinition> Find(
         IRegistry registry, OriginalValueStore originals, Func<IReadOnlyList<DnsAdapter>> adapters,
         Action<DnsAdapter, DnsSetting> setDns, Func<IReadOnlyList<StartupApp>> startupApps, PcBackup.Runner run,
-        PowerAndFeatures system)
+        string taskFolder, PowerAndFeatures system)
     {
         var changes = WindowsServices.TurnedOff(registry, originals)
             .Select(service => Change("service-" + service.Name, $"Background Services: {service.Name}", "On", () =>
@@ -47,6 +48,9 @@ internal static class ToolChanges
                 }
             }))
             .ToList();
+
+        changes.AddRange(WindowsTasks.TurnedOff(taskFolder, originals).Select(task => Change(
+            "task-" + task.Id, $"Background Services: {task.Name}", "On", () => WindowsTasks.PutBack(task, taskFolder, originals, run))));
 
         // Before the features, because Windows downloads some of them with its updates.
         if (WindowsUpdates.PausedByKaspar(registry, originals, DateTimeOffset.Now) is { } pause)
