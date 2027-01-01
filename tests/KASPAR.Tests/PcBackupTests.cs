@@ -231,7 +231,7 @@ public sealed class PcBackupTests : IDisposable
     [Fact]
     public void A_file_that_is_not_named_after_a_power_plan_is_left_out()
     {
-        Create("Power plans/x\" & calc.pow");
+        Create("Power plans/x & calc.pow"); // without a quote, which Windows does not allow in a file name
         Assert.Empty(PcBackup.ToRestore(_dir));
     }
 
