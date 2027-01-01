@@ -125,6 +125,8 @@ public sealed class WindowsServicesTests : IDisposable
 
         Assert.Contains("does not allow", Assert.Throws<InvalidOperationException>(() => Set("Telemetry", on: false)).Message);
         Assert.Single(_commands);
+        // It never was off, so it must not look like one that Windows turned on again.
+        Assert.Null(Originals.Find(@"Service\DiagTrack"));
     }
 
     [Fact]

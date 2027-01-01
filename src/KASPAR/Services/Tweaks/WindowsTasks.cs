@@ -68,6 +68,17 @@ internal static class WindowsTasks
     private static bool IsTurnedOff(string path, string folder, OriginalValueStore originals) =>
         originals.Find(SavedPrefix + path) is not null && StartupTasks.IsEnabled(folder, path) == false;
 
+    /// <summary>Whether KASPAR turned the task off and something else turned it on again, usually an update of Windows.</summary>
+    public static bool IsOnAgain(WindowsTask task, string folder, OriginalValueStore originals) =>
+        task.Paths.Any(p => IsOnAgain(p, folder, originals));
+
+    private static bool IsOnAgain(string path, string folder, OriginalValueStore originals) =>
+        originals.Find(SavedPrefix + path) is not null && StartupTasks.IsEnabled(folder, path) == true;
+
+    /// <summary>Leaves on what was turned on elsewhere, and no longer counts it as a change of KASPAR.</summary>
+    public static void AcceptOnAgain(WindowsTask task, string folder, OriginalValueStore originals) =>
+        originals.Remove(task.Paths.Where(p => IsOnAgain(p, folder, originals)).Select(p => SavedPrefix + p).ToList());
+
     /// <summary>Unlike <see cref="Set(WindowsTask, bool)"/> this leaves alone what was off before KASPAR.</summary>
     internal static void PutBack(WindowsTask task, string folder, OriginalValueStore originals, PcBackup.Runner run)
     {
@@ -75,6 +86,8 @@ internal static class WindowsTasks
         {
             TurnOn(path, originals, run);
         }
+        // The user wants all of them back, so one that is on already must not be reported as undone later.
+        AcceptOnAgain(task, folder, originals);
     }
 
     private static void TurnOn(string path, OriginalValueStore originals, PcBackup.Runner run)
