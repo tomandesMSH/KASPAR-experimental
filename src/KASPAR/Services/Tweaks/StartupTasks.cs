@@ -38,18 +38,9 @@ internal static partial class StartupTasks
     /// <summary>Null if the task does not start a program with Windows, or cannot be read.</summary>
     private static StartupApp? Read(string file, string path, Func<string, bool> isOtherUser)
     {
-        XElement? task;
-        try
-        {
-            task = XDocument.Load(file).Root;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        if (Load(file) is not { } task)
         {
             return null; // one task that cannot be read should not hide all the others
-        }
-        if (task is null)
-        {
-            return null;
         }
 
         var ns = task.Name.Namespace;
@@ -68,13 +59,28 @@ internal static partial class StartupTasks
         {
             command = $"\"{command}\"";
         }
-        var settings = task.Element(ns + "Settings");
         return new StartupApp(
-            DisplayName(path), $"{command} {Text(program, "Arguments")}".TrimEnd(), settings is null || IsOn(settings),
+            DisplayName(path), $"{command} {Text(program, "Arguments")}".TrimEnd(), IsTaskOn(task),
             RegistryHive.LocalMachine, "", "")
         {
             TaskPath = path,
         };
+    }
+
+    /// <summary>Whether the task with this path, such as \Folder\Name, is on; null if there is none or it cannot be read.</summary>
+    internal static bool? IsEnabled(string folder, string taskPath) =>
+        Load(Path.Combine([folder, .. taskPath.Split('\\', StringSplitOptions.RemoveEmptyEntries)])) is { } task ? IsTaskOn(task) : null;
+
+    private static XElement? Load(string file)
+    {
+        try
+        {
+            return XDocument.Load(file).Root;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        {
+            return null;
+        }
     }
 
     public static int Run(string tool, string arguments) => SystemCommand.Run(tool, arguments, TimeSpan.FromSeconds(30));
@@ -98,6 +104,8 @@ internal static partial class StartupTasks
 
     [GeneratedRegex(@"[-_ ]*(S-1-5-21(-[0-9]+)+|\{[0-9A-Fa-f-]{36}\})$")]
     private static partial Regex TrailingId();
+
+    private static bool IsTaskOn(XElement task) => task.Element(task.Name.Namespace + "Settings") is not { } settings || IsOn(settings);
 
     /// <summary>Triggers and tasks are on unless they say otherwise.</summary>
     private static bool IsOn(XElement element) => Text(element, "Enabled") is not ("false" or "0");

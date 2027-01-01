@@ -20,6 +20,8 @@ public sealed class ToolChangesTests : IDisposable
 
     public ToolChangesTests() => _system = _windows.Access;
 
+    private FakeTasks Tasks => new(Path.Combine(_dir, "tasks"));
+
     private OriginalValueStore Originals => new(Path.Combine(_dir, "original.json"));
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
@@ -41,7 +43,7 @@ public sealed class ToolChangesTests : IDisposable
         _adapter = adapter with { Setting = setting };
     }
 
-    private IReadOnlyList<ScriptDefinition> Find() => ToolChanges.Find(_registry, Originals, () => [_adapter], SetDns, () => Startup, Run, _system);
+    private IReadOnlyList<ScriptDefinition> Find() => ToolChanges.Find(_registry, Originals, () => [_adapter], SetDns, () => Startup, Run, Tasks.Folder, _system);
 
     private static WindowsService Service(string name) => WindowsServices.Known.Single(s => s.Name == name);
 
@@ -57,7 +59,7 @@ public sealed class ToolChangesTests : IDisposable
 
         // The networks are not even asked for.
         Assert.Empty(ToolChanges.Find(_registry, Originals, () => throw new InvalidOperationException(), SetDns,
-            () => throw new InvalidOperationException(), Run, new ToolChanges.PowerAndFeatures(
+            () => throw new InvalidOperationException(), Run, Tasks.Folder, new ToolChanges.PowerAndFeatures(
                 () => throw new NotSupportedException(), _ => { }, _ => { }, _ => throw new NotSupportedException(), (_, _) => { },
                 () => throw new NotSupportedException(), (_, _) => { }, () => throw new NotSupportedException(), (_, _) => false)));
     }
@@ -276,7 +278,7 @@ public sealed class ToolChangesTests : IDisposable
         TurnFeature("Recall", false);
         SwitchPlan(FakeSystem.Fast);
 
-        var changes = ToolChanges.Find(_registry, Originals, () => [], SetDns, () => [], Run,
+        var changes = ToolChanges.Find(_registry, Originals, () => [], SetDns, () => [], Run, Tasks.Folder,
             _system with { Features = () => throw new TimeoutException() });
         Assert.Equal("power-plan", Assert.Single(changes).Id);
     }
@@ -521,5 +523,19 @@ public sealed class ToolChangesTests : IDisposable
 
         Assert.Throws<InvalidOperationException>(() => Assert.Single(Find()).Revert!());
         Assert.Single(Find());
+    }
+
+    [Fact]
+    public void A_telemetry_task_is_listed_until_it_is_on_again()
+    {
+        Tasks.Add(FakeTasks.Consolidator, enabled: true);
+        WindowsTasks.Set(WindowsTasks.Known.Single(t => t.Id == "experience"), false, Tasks.Folder, Originals, Tasks.Run);
+
+        var change = Assert.Single(Find());
+        Assert.Equal(("Background Services: Customer Experience Program", "On"), (change.Name, change.Description));
+
+        // An update of Windows turned it on, so there is nothing to undo.
+        Tasks.Add(FakeTasks.Consolidator, enabled: true);
+        Assert.Empty(Find());
     }
 }
