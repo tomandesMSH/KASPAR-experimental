@@ -39,7 +39,9 @@ To set up several PCs the same way, export a profile on one of them and apply it
 start /wait KASPAR.exe --apply kaspar-profile.json
 ```
 
-`--revert` turns the same tweaks off again, `--reapply` turns on again what Windows turned off, for example in an update, `--revert-all` turns off everything that was turned on with KASPAR and puts back the services, DNS servers, region, update pause, Windows version lock, power plan, wake settings, Windows features, startup apps, app permissions and right-click menu items changed with its tools, for example before you uninstall it, `--export` saves a profile, `--list` shows all tweaks with their state and `--help` lists the presets, which work in place of a file. The exit code is 0 when everything worked, 1 when a tweak failed or was left as it is, and 2 when nothing was started.
+Besides the tweaks that are on, a profile holds the background services that are off, the camera, microphone and location permissions that are off for all apps or for desktop programs, and the DNS provider. What a PC does not have is skipped.
+
+`--revert` turns the same tweaks off again and puts back those settings if KASPAR changed them, `--reapply` turns on again what Windows turned off, for example in an update, `--revert-all` turns off everything that was turned on with KASPAR and puts back the services, DNS servers, region, update pause, Windows version lock, power plan, wake settings, Windows features, startup apps, app permissions and right-click menu items changed with its tools, for example before you uninstall it, `--export` saves a profile, `--list` shows all tweaks with their state and `--help` lists the presets, which work in place of a file. The exit code is 0 when everything worked, 1 when a tweak failed or was left as it is, and 2 when nothing was started.
 
 ### After a Windows update
 
