@@ -1121,6 +1121,18 @@ foreach ($source in $toolProfile, $exported) {
     if (-not (Test-Telemetry)) { throw 'The profile did not put the telemetry task back.' }
     if ((Get-ItemProperty $cameraKeys['desktop programs']).Value -ne 'Allow') { throw 'The profile did not put the camera back.' }
 }
+# Without --all the browser caches stay. Recycle Bin and the rest are not tried, they work the same way.
+foreach ($file in $oldFile, $browserCache) { [IO.File]::WriteAllBytes($file, [byte[]]::new(3MB)) }
+[IO.File]::SetCreationTime($oldFile, (Get-Date).AddDays(-3))
+[IO.File]::SetLastWriteTime($oldFile, (Get-Date).AddDays(-3))
+$text = Run-Command '--clean' 0
+if ($text -notlike '*Temporary files: freed *') { throw 'The command line does not say what it deleted.' }
+if ($text -notlike '*Recycle Bin: left out, add --all*') { throw 'The command line does not say that the Recycle Bin is left out.' }
+if (Test-Path $oldFile) { throw 'The command line did not delete the old temporary file.' }
+if (-not (Test-Path $newFile)) { throw 'The command line deleted the new temporary file too.' }
+if (-not (Test-Path $browserCache)) { throw 'The command line deleted a browser cache nobody asked for.' }
+# --update-programs is not run, because it would update everything on this machine. Only wrong use, which starts nothing.
+Run-Command '--update-programs jq' 2 | Out-Null
 # A backup with a tweak in it. The drivers are not put back, and the programs are known ones that must not be installed.
 $backupParent = Join-Path $env:TEMP 'kaspar backups'
 Run-Command "--apply `"$commandProfile`"" 0 | Out-Null

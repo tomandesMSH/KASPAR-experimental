@@ -24,7 +24,7 @@ internal static class FreeUpSpaceDialog
     {
         var rows = DiskCleanup.Areas().Select(CreateRow).ToList();
         var content = new StackPanel { Width = 430, Spacing = 12 };
-        content.Children.Add(new TextBlock { Text = FreeSpace(), TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(new TextBlock { Text = DiskCleanup.FreeSpace(), TextWrapping = TextWrapping.Wrap });
         if (SignedInUser.Other is { Sid: not null } user)
         {
             content.Children.Add(new TextBlock { Text = $"Personal files are those of {user.Name}.", TextWrapping = TextWrapping.Wrap });
@@ -125,25 +125,11 @@ internal static class FreeUpSpaceDialog
         var message = $"freed {DiskCleanup.FormatSize(bytes)}"
             + (skipped > 0 ? $", {skipped} file(s) in use were left" : "")
             + (failed.Count > 0 ? $", could not clean {string.Join(", ", failed)}" : "");
-        progress.AddLog($"Done: {message}. {FreeSpace()}", RunProgressDialog.LineStyle.Done);
+        progress.AddLog($"Done: {message}. {DiskCleanup.FreeSpace()}", RunProgressDialog.LineStyle.Done);
         progress.Finish();
         // The next dialog can only open once this one is closed.
         await shown;
         return new ScriptResult(failed.Count == 0, message);
-    }
-
-    private static string FreeSpace()
-    {
-        try
-        {
-            var drive = new DriveInfo(Path.GetPathRoot(Environment.SystemDirectory)!);
-            return $"{DiskCleanup.FormatSize(drive.AvailableFreeSpace)} of {DiskCleanup.FormatSize(drive.TotalSize)} "
-                + $"are free on {drive.Name.TrimEnd('\\')}.";
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return "";
-        }
     }
 
     private static Row CreateRow(CleanupArea area)

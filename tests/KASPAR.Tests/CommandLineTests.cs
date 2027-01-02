@@ -16,6 +16,9 @@ public sealed class CommandLineTests : IDisposable
     private readonly List<BackupPart> _parts = [];
     private IReadOnlyList<SecurityPart> _security = [];
     private string? _obstacle;
+    private readonly List<CleanupArea> _areas = [];
+    private Func<IReadOnlyList<ProgramUpdate>> _findUpdates = () => [];
+    private Func<ProgramUpdate, bool> _update = _ => false;
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
@@ -40,7 +43,8 @@ public sealed class CommandLineTests : IDisposable
 
     private int Run(params string[] args) => new CommandLine(
         _scripts, new FakeRegistry(), 19045, _output, () => Applied, () => History, () => Originals, () => _obstacle,
-        () => _toolChanges, _toolSettings, () => _parts, _ => _parts, () => _security).Execute(args);
+        () => _toolChanges, _toolSettings, () => _parts, _ => _parts, () => _security,
+        () => _areas, () => _findUpdates(), u => _update(u)).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -458,6 +462,103 @@ public sealed class CommandLineTests : IDisposable
         Assert.Contains("UNKNOWN  Exclusions: Could not be checked: no access", _output.ToString());
     }
 
+    private void AddArea(string name, bool suggested, List<string> cleaned, int skipped = 0, bool fails = false) =>
+        _areas.Add(new(name, "", suggested, _ => throw new InvalidOperationException("It must not be measured."), () =>
+        {
+            if (fails) throw new InvalidOperationException("no luck");
+            cleaned.Add(name);
+            return new CleanupResult(3 * 1024 * 1024, skipped);
+        }));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Clean_empties_the_Recycle_Bin_only_when_asked_for(bool all)
+    {
+        var cleaned = new List<string>();
+        AddArea("Temporary files", true, cleaned, skipped: 2);
+        AddArea("Recycle Bin", false, cleaned);
+
+        Assert.Equal(CommandLine.Done, all ? Run("--clean", "--ALL") : Run("--clean"));
+
+        Assert.Equal(all ? ["Temporary files", "Recycle Bin"] : ["Temporary files"], cleaned);
+        Assert.Contains("Temporary files: freed 3.0 MB, 2 file(s) in use were left", _output.ToString());
+        Assert.Equal(!all, _output.ToString().Contains("Recycle Bin: left out, add --all"));
+        Assert.Equal("Free Up Space", Assert.Single(History.Entries).Name);
+    }
+
+    [Fact]
+    public void A_folder_that_cannot_be_cleaned_does_not_stop_the_others_but_shows_in_the_exit_code()
+    {
+        var cleaned = new List<string>();
+        AddArea("bad", true, cleaned, fails: true);
+        AddArea("good", true, cleaned);
+        Assert.Equal(CommandLine.SomeFailed, Run("--clean"));
+        Assert.Equal(["good"], cleaned);
+        Assert.Contains("failed: no luck", _output.ToString());
+        Assert.False(Assert.Single(History.Entries).Success);
+    }
+
+    private static ProgramUpdate Update(string id, bool suggested = true, string? name = null) =>
+        new(new WingetProgram(id, "winget"), name ?? id, "1.0", "2.0", suggested);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Programs_that_update_themselves_are_updated_only_when_asked_for(bool all)
+    {
+        var updated = new List<string>();
+        _findUpdates = () => [Update("a.a", name: "A\u001b[2J"), Update("b.b", suggested: false)];
+        _update = u => { updated.Add(u.Program.Id); return u.Program.Id == "a.a"; };
+
+        Assert.Equal(CommandLine.Done, all ? Run("--update-programs", "--all") : Run("--update-programs"));
+
+        Assert.Equal(all ? ["a.a", "b.b"] : ["a.a"], updated);
+        Assert.Contains("updated A [2J 1.0 to 2.0", _output.ToString());
+        Assert.Contains("Restart the PC to finish.", _output.ToString());
+        Assert.Equal(!all, _output.ToString().Contains("b.b 1.0 to 2.0: left out, add --all"));
+        Assert.Equal("Update Programs", Assert.Single(History.Entries).Name);
+    }
+
+    [Fact]
+    public void A_program_that_cannot_be_updated_does_not_stop_the_others_but_shows_in_the_exit_code()
+    {
+        var updated = new List<string>();
+        _findUpdates = () => [Update("bad"), Update("good")];
+        _update = u =>
+        {
+            if (u.Program.Id == "bad") throw new InvalidOperationException("is open, close it first");
+            updated.Add(u.Program.Id);
+            return false;
+        };
+        Assert.Equal(CommandLine.SomeFailed, Run("--update-programs"));
+        Assert.Equal(["good"], updated);
+        Assert.Contains("failed: is open, close it first", _output.ToString());
+    }
+
+    [Fact]
+    public void Without_updates_or_without_winget_nothing_is_written_to_the_history()
+    {
+        Assert.Equal(CommandLine.Done, Run("--update-programs"));
+        Assert.Contains("No updates found.", _output.ToString());
+        _findUpdates = () => throw new InvalidOperationException("winget is missing");
+        Assert.Equal(CommandLine.NotStarted, Run("--update-programs"));
+        Assert.Contains("winget is missing", _output.ToString());
+        Assert.Empty(History.Entries);
+    }
+
+    [Fact]
+    public void Nothing_is_deleted_or_updated_when_there_is_an_obstacle()
+    {
+        AddArea("bad", true, [], fails: true);
+        _findUpdates = () => throw new InvalidOperationException("It must not look.");
+        _obstacle = "KASPAR is open.";
+        Assert.Equal(CommandLine.NotStarted, Run("--clean"));
+        Assert.Equal(CommandLine.NotStarted, Run("--update-programs"));
+        Assert.DoesNotContain("failed", _output.ToString());
+        Assert.DoesNotContain("It must not look.", _output.ToString());
+    }
+
     [Fact]
     public void List_shows_ids_and_states()
     {
@@ -474,6 +575,9 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("--apply", "")]
     [InlineData("--list", "x")]
     [InlineData("--check", "x")]
+    [InlineData("--clean", "x")]
+    [InlineData("--clean", "--all", "x")]
+    [InlineData("--update-programs", "x")]
     [InlineData("--reapply", "x")]
     [InlineData("--revert-all", "x")]
     [InlineData("--backup")]

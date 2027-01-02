@@ -642,6 +642,27 @@ public sealed class SystemTests : IDisposable
     }
 
     [SystemFact]
+    public void A_forced_extension_in_the_settings_of_Firefox_is_taken_out_and_the_rest_stays()
+    {
+        const string extension = "Firefox extension check@kaspar.example";
+        Assert.Null(_registry.ReadValue(RegistryHive.LocalMachine, FirefoxPolicies.Firefox, BrowserPolicies.Settings));
+        try
+        {
+            _registry.WriteValue(RegistryHive.LocalMachine, FirefoxPolicies.Firefox, BrowserPolicies.Settings,
+                """{ "*": { "installation_mode": "allowed" }, "check@kaspar.example": { "installation_mode": "force_installed", "install_url": "file:///C:/x.xpi" } }""");
+            Assert.Equal(SecurityLevel.Problem, Finding(extension).Level);
+            Finding(extension).Fix!.Run();
+            Assert.Equal("""{"*":{"installation_mode":"allowed"}}""",
+                _registry.ReadValue(RegistryHive.LocalMachine, FirefoxPolicies.Firefox, BrowserPolicies.Settings));
+            Assert.DoesNotContain(SecurityCheck.Read().SelectMany(p => p.Findings), f => f.Name == extension);
+        }
+        finally
+        {
+            _registry.DeleteValue(RegistryHive.LocalMachine, FirefoxPolicies.Firefox, BrowserPolicies.Settings);
+        }
+    }
+
+    [SystemFact]
     public void The_security_of_this_PC_can_be_checked() =>
         Assert.DoesNotContain(SecurityCheck.Read().SelectMany(p => p.Findings), f => !f.WasChecked);
 
