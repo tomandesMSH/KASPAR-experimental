@@ -33,6 +33,8 @@ public sealed class CommandLineTests : IDisposable
     private Func<SlowPcReport> _slow = () => new("Nothing slows this PC down right now.", []);
     private Func<UpdateReport> _updates = () => new("Windows gets its updates.", [], []);
     private Func<InstalledUpdate, Action<int>, bool> _uninstallUpdate = (_, _) => false;
+    private Func<string, FilesInUseReport> _fileUsers = path => new(path, [], 1, 0);
+    private Func<FileUser, bool> _endFileUser = _ => true;
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
@@ -62,7 +64,8 @@ public sealed class CommandLineTests : IDisposable
         () => _findApps(), (app, everyone) => _uninstall(app, everyone),
         () => _findFeatures(), (feature, on, percent) => _setFeature(feature, on, percent),
         () => _findStartupApps(), (app, on) => _setStartupApp(app, on),
-        () => _connection(), () => _slow(), () => _updates(), (u, percent) => _uninstallUpdate(u, percent)).Execute(args);
+        () => _connection(), () => _slow(), () => _updates(), (u, percent) => _uninstallUpdate(u, percent),
+        path => _fileUsers(path), user => _endFileUser(user)).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -823,6 +826,64 @@ public sealed class CommandLineTests : IDisposable
         Assert.Equal(CommandLine.NotStarted, Run("--updates", "uninstall", "KB1"));
     }
 
+    private static FileUser FileUser(int id, string name, FileUserKind kind = FileUserKind.Program) =>
+        new(id, 1, name, null, kind, kind == FileUserKind.Service ? ["Backup"] : [], ["a.txt"], 1);
+
+    [Fact]
+    public void Shows_who_uses_a_file_and_closes_nothing()
+    {
+        _obstacle = "KASPAR is open.";
+        var asked = "";
+        _fileUsers = path => { asked = path; return new(path, [FileUser(7, "a\n.exe"), FileUser(8, "b.exe", FileUserKind.Service)], 1, 0); };
+        _endFileUser = _ => throw new InvalidOperationException("It must not close anything.");
+
+        Assert.Equal(CommandLine.SomeFailed, Run("--in-use", "a.txt"));
+
+        Assert.Equal(Path.GetFullPath("a.txt"), asked);
+        Assert.Contains("7       a .exe: Uses a.txt", _output.ToString());
+        Assert.Contains("Background service: Backup.", _output.ToString());
+        Assert.Contains("2 programs use this.", _output.ToString());
+        Assert.Empty(History.Entries);
+
+        _fileUsers = path => new(path, [], 1, 0);
+        Assert.Equal(CommandLine.Done, Run("--in-use", "a.txt"));
+        _fileUsers = path => new(path, [], 2, 1);
+        Assert.Equal(CommandLine.SomeFailed, Run("--in-use", "a.txt"));
+        _fileUsers = _ => throw new InvalidOperationException("no answer");
+        Assert.Equal(CommandLine.NotStarted, Run("--in-use", "a.txt"));
+    }
+
+    [Fact]
+    public void Ends_the_programs_that_use_a_file_and_looks_again()
+    {
+        var left = new List<FileUser> { FileUser(7, "a.exe"), FileUser(8, "b.exe") };
+        _fileUsers = path => new(path, left.ToList(), 1, 0);
+        _endFileUser = user => left.Remove(user);
+
+        Assert.Equal(CommandLine.Done, Run("--in-use", "a.txt", "--end"));
+        Assert.Empty(left);
+        Assert.Contains("No program uses this.", _output.ToString());
+        Assert.Equal(["File in Use"], History.Entries.Select(e => e.Name));
+
+        // A service stays, and the exit code says that the file is still not free.
+        left.AddRange([FileUser(7, "a.exe"), FileUser(9, "c.exe", FileUserKind.Service)]);
+        Assert.Equal(CommandLine.SomeFailed, Run("--in-use", "a.txt", "--end"));
+        Assert.Equal([9], left.Select(u => u.Id));
+    }
+
+    [Fact]
+    public void Ends_no_program_for_a_file_of_Windows_or_while_KASPAR_is_open()
+    {
+        _fileUsers = path => new(path, [FileUser(7, "a.exe")], 1, 0, OnlyShow: true);
+        _endFileUser = _ => throw new InvalidOperationException("It must not close anything.");
+        Assert.Equal(CommandLine.SomeFailed, Run("--in-use", "a.txt", "--end"));
+        Assert.Empty(History.Entries);
+
+        _obstacle = "KASPAR is open.";
+        _fileUsers = _ => throw new InvalidOperationException("It must not look.");
+        Assert.Equal(CommandLine.NotStarted, Run("--in-use", "a.txt", "--end"));
+    }
+
     private DateTimeOffset? PausedUntil => WindowsUpdates.PausedUntil(_registry, DateTimeOffset.Now);
 
     [Theory]
@@ -1045,6 +1106,11 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("--health", "x")]
     [InlineData("--connection", "x")]
     [InlineData("--slow", "x")]
+    [InlineData("--in-use")]
+    [InlineData("--in-use", "--end")]
+    [InlineData("--in-use", "")]
+    [InlineData("--in-use", "a.txt", "b.txt")]
+    [InlineData("--in-use", "E:\" --end")]
     [InlineData("--fix")]
     [InlineData("--clean", "x")]
     [InlineData("--clean", "--all", "x")]
