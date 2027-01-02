@@ -1150,6 +1150,33 @@ if (Test-Path $printJob) { throw 'The command line did not empty the print queue
 Set-Service Spooler -StartupType $startBefore
 # --update-programs is not run, because it would update everything on this machine. Only wrong use, which starts nothing.
 Run-Command '--update-programs jq' 2 | Out-Null
+# The test app once more, this time uninstalled from the command line. All other apps have to stay.
+if ($appInstalled) {
+    Invoke-Appx "Add-AppxPackage -Register '$appFolder\AppxManifest.xml'" | Out-Host
+    if (-not (Invoke-Appx '(Get-AppxPackage KASPAR.UICheck).Name')) { throw 'The test app could not be installed again.' }
+    $before = Run-Command '--uninstall-apps' 0
+    if ($before -notmatch "(?m)^ +KASPAR\.UICheck +$appName\r?$") { throw 'The command line does not list the test app.' }
+    Run-Command '--uninstall-apps KASPAR.UICheck --evryone' 2 | Out-Null
+    if (-not (Invoke-Appx '(Get-AppxPackage KASPAR.UICheck).Name')) { throw 'The command line uninstalled an app despite a wrong option.' }
+    $text = Run-Command '--uninstall-apps KASPAR.UICheck No.Such.App' 0
+    if ($text -notlike "*uninstalled $appName*") { throw 'The command line does not say what it uninstalled.' }
+    if ($text -notlike '*No.Such.App: skipped*') { throw 'The command line does not say that an app is not installed.' }
+    if (Invoke-Appx '(Get-AppxPackage KASPAR.UICheck).Name') { throw 'The command line did not uninstall the test app.' }
+    $count = { param($list) @($list -split "`n" -match '^(often-removed| ) ').Count }
+    $after = Run-Command '--uninstall-apps' 0
+    if ((& $count $after) -ne (& $count $before) - 1) { throw 'The command line uninstalled more than the test app.' }
+}
+Run-Command '--updates pause 93' 2 | Out-Null
+Run-Command '--updates pause 14' 0 | Out-Null
+$days = ([DateTimeOffset] (Get-ItemProperty $updateSettings).PauseUpdatesExpiryTime - [DateTimeOffset]::Now).TotalDays
+if ($days -lt 13.9 -or $days -gt 14) { throw "The command line paused updates for $days days." }
+if ((Run-Command '--updates' 0) -notlike '*Updates are paused until *') { throw 'The command line does not show the pause.' }
+Run-Command '--updates resume' 0 | Out-Null
+if ((Get-Item $updateSettings).GetValueNames() -like 'Pause*Time') { throw 'The command line left something of the pause.' }
+Run-Command '--updates stay' 0 | Out-Null
+if ((Get-Item $updatePolicy).GetValue('TargetReleaseVersion') -ne 1) { throw 'The command line does not keep Windows on its version.' }
+Run-Command '--updates move-on' 0 | Out-Null
+if ((Get-Item $updatePolicy).GetValueNames() -like 'TargetReleaseVersion*') { throw 'The command line still keeps Windows on its version.' }
 # A backup with a tweak in it. The drivers are not put back, and the programs are known ones that must not be installed.
 $backupParent = Join-Path $env:TEMP 'kaspar backups'
 Run-Command "--apply `"$commandProfile`"" 0 | Out-Null
