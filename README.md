@@ -48,7 +48,7 @@ start /wait KASPAR.exe --backup D:\Backups
 start /wait KASPAR.exe --restore D:\Backups
 ```
 
-`--backup` saves what Back Up for Reinstall in the window ticks from the start, in a new folder each time. `--restore` uses the newest backup in the folder and turns on all tweaks and settings in it, so only use a backup you made yourself. With `--all` at the end, `--backup` also saves the Wi-Fi passwords and BitLocker recovery keys, which everybody who can open the folder can read, and `--restore` also installs your programs. A folder in quotes must not end with a backslash.
+`--backup` saves what Back Up for Reinstall in the window ticks from the start, in a new folder each time. `--restore` uses the newest backup in the folder and turns on all tweaks, settings and Windows features in it, so only use a backup you made yourself. With `--all` at the end, `--backup` also saves the Wi-Fi passwords and BitLocker recovery keys, which everybody who can open the folder can read, and `--restore` also installs your programs. A folder in quotes must not end with a backslash.
 
 To look after a PC, for example from a script:
 
@@ -58,6 +58,7 @@ start /wait KASPAR.exe --fix printer network
 start /wait KASPAR.exe --clean
 start /wait KASPAR.exe --update-programs
 start /wait KASPAR.exe --uninstall-apps
+start /wait KASPAR.exe --features on NetFx3
 start /wait KASPAR.exe --updates pause 14
 ```
 
@@ -67,9 +68,11 @@ start /wait KASPAR.exe --updates pause 14
 
 `--uninstall-apps` alone lists the apps that came with Windows or from the Store and can be uninstalled. With names from that list after it, for example `--uninstall-apps Microsoft.BingNews Microsoft.Todos`, it uninstalls these with their settings and data, and does not ask again. `often-removed` stands for all apps the list marks that way, so look at the list first. An app that is not installed is skipped. With `--everyone` at the end it uninstalls them for all accounts of the PC, and new accounts no longer get them.
 
+`--features` lists the optional parts of Windows that the Windows Features tool knows, such as .NET Framework 3.5, WSL or Windows Sandbox, with their state. `--features on` and `--features off` with names from that list after it turn them on or off. A part that this edition of Windows does not have is skipped. Some are downloaded from Microsoft, and some need a restart.
+
 `--updates` shows whether Windows Update is paused. `--updates pause 14` pauses it for 14 days, security fixes too, and `--updates resume` ends that. `--updates stay` keeps Windows on the installed version, such as 24H2, and `--updates move-on` lets it move to newer ones again.
 
-`--revert` turns the same tweaks off again and puts back those settings if KASPAR changed them, `--reapply` turns on again what Windows turned off, for example in an update, and turns off again the services and telemetry tasks that it turned on, `--revert-all` turns off everything that was turned on with KASPAR and puts back the services, telemetry tasks, DNS servers, region, update pause, Windows version lock, power plan, wake settings, Windows features, startup apps, app permissions and right-click menu items changed with its tools, for example before you uninstall it, `--export` saves a profile, `--check` shows what Security Check finds without changing anything, `--list` shows all tweaks with their state and `--help` lists the presets, which work in place of a file. The exit code is 0 when everything worked, 1 when a tweak failed or was left as it is, and 2 when nothing was started. For `--check` and `--health`, 1 means that there is a problem or that something could not be checked. Without administrator rights that can be the list of files that are not checked for viruses, or the encryption of the drives. For `--fix`, `--clean`, `--update-programs`, `--uninstall-apps` and `--updates`, 1 means that a part failed, and files in use do not count.
+`--revert` turns the same tweaks off again and puts back those settings if KASPAR changed them, `--reapply` turns on again what Windows turned off, for example in an update, and turns off again the services and telemetry tasks that it turned on, `--revert-all` turns off everything that was turned on with KASPAR and puts back the services, telemetry tasks, DNS servers, region, update pause, Windows version lock, power plan, wake settings, Windows features, startup apps, app permissions and right-click menu items changed with its tools, for example before you uninstall it, `--export` saves a profile, `--check` shows what Security Check finds without changing anything, `--list` shows all tweaks with their state and `--help` lists the presets, which work in place of a file. The exit code is 0 when everything worked, 1 when a tweak failed or was left as it is, and 2 when nothing was started. For `--check` and `--health`, 1 means that there is a problem or that something could not be checked. Without administrator rights that can be the list of files that are not checked for viruses, or the encryption of the drives. For `--fix`, `--clean`, `--update-programs`, `--uninstall-apps`, `--features` and `--updates`, 1 means that a part failed, and files in use do not count.
 
 ### After a Windows update
 
