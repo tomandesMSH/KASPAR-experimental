@@ -6,8 +6,8 @@ using KASPAR.Services.Tweaks;
 namespace KASPAR.Services;
 
 /// <summary>
-/// Turns the tweaks of a profile on or off, makes and restores backups, checks the security, deletes leftover files
-/// and updates programs without a window, for scripts that set up or look after a PC.
+/// Turns the tweaks of a profile on or off, makes and restores backups, checks the security and the condition,
+/// repairs common problems, deletes leftover files and updates programs without a window, for scripts that set up or look after a PC.
 /// A profile holds known ids only, so this can do nothing the window could not do.
 /// </summary>
 internal sealed class CommandLine(
@@ -16,7 +16,8 @@ internal sealed class CommandLine(
     Func<IReadOnlyList<ScriptDefinition>> findToolChanges, IReadOnlyList<ScriptDefinition> toolSettings,
     Func<IReadOnlyList<BackupPart>> partsToSave, Func<string, IReadOnlyList<BackupPart>> partsToRestore,
     Func<IReadOnlyList<SecurityPart>> checkSecurity,
-    Func<IReadOnlyList<CleanupArea>> cleanupAreas, Func<IReadOnlyList<ProgramUpdate>> findUpdates, Func<ProgramUpdate, bool> update)
+    Func<IReadOnlyList<CleanupArea>> cleanupAreas, Func<IReadOnlyList<ProgramUpdate>> findUpdates, Func<ProgramUpdate, bool> update,
+    Func<IReadOnlyList<SecurityPart>> checkHealth, IReadOnlyList<Repair> repairs)
 {
     /// <summary>Exit codes. A tweak that this PC does not have is no failure, so one profile fits different PCs.</summary>
     public const int Done = 0, SomeFailed = 1, NotStarted = 2;
@@ -41,6 +42,11 @@ internal sealed class CommandLine(
                                          after it also installs the programs. Only use a backup of your own
         KASPAR.exe --check               Shows what Security Check finds and changes nothing. The exit code is 1
                                          if there is a problem or something could not be checked
+        KASPAR.exe --health              Shows the condition of the drives and the battery, the free space, the
+                                         encryption and recent crashes, and changes nothing. The exit code is 1
+                                         if there is a problem or something could not be checked
+        KASPAR.exe --fix <problem> ...   Runs repairs of Fix Problems one after another. Without a problem it
+                                         lists the ones it knows
         KASPAR.exe --clean               Deletes what Free Up Space ticks from the start: temporary files and old
                                          update downloads. With --all after it also the browser and graphics
                                          caches, the crash reports and everything in the Recycle Bin
@@ -55,13 +61,14 @@ internal sealed class CommandLine(
     private static readonly string[] Commands =
     [
         "--apply", "--revert", "--revert-all", "--reapply", "--export", "--backup", "--restore", "--check",
-        "--clean", "--update-programs", "--list", "--help",
+        "--health", "--fix", "--clean", "--update-programs", "--list", "--help",
     ];
 
     private const string All = "--all";
 
     // The names of the tools in the window, for the history.
-    private const string BackupTool = "Back Up for Reinstall", CleanupTool = "Free Up Space", UpdateTool = "Update Programs";
+    private const string BackupTool = "Back Up for Reinstall", CleanupTool = "Free Up Space", UpdateTool = "Update Programs",
+        RepairTool = "Fix Problems";
 
     /// <summary>False for anything unknown, such as the arguments of the updater; the window opens then as always.</summary>
     public static bool IsCommand(IReadOnlyList<string> args) =>
@@ -76,7 +83,7 @@ internal sealed class CommandLine(
             () => new AppliedTweakStore(AppliedTweakStore.DefaultPath), () => new HistoryStore(HistoryStore.DefaultPath),
             () => OriginalValueStore.Default, FindObstacle, ToolChanges.Find, ToolSettings.All,
             () => PcBackup.ToSave(new SystemRegistry()), PcBackup.ToRestore, CheckSecurity,
-            DiskCleanup.Areas, Winget.FindUpdates, Winget.Update).Execute(args);
+            DiskCleanup.Areas, Winget.FindUpdates, Winget.Update, PcHealth.Read, Repairs.All).Execute(args);
     }
 
     internal int Execute(IReadOnlyList<string> args)
@@ -94,6 +101,10 @@ internal sealed class CommandLine(
                     return Done;
                 case ("--check", 1):
                     return Check();
+                case ("--health", 1):
+                    return Health();
+                case ("--fix", _):
+                    return Fix(args.Skip(1).ToList());
                 case ("--reapply", 1):
                     return IsBlocked() ? NotStarted : Reapply();
                 case ("--revert-all", 1):
@@ -158,7 +169,24 @@ internal sealed class CommandLine(
     /// <summary>Only reads, so it also runs while KASPAR is open and needs no administrator rights for most of it.</summary>
     private int Check()
     {
-        var parts = checkSecurity();
+        var all = Show(checkSecurity());
+        var code = CountProblems(all, "This does not replace a virus scan.");
+        if (all.Any(f => f.Fix is not null))
+        {
+            output.WriteLine("Open Security Check in the window to change what it can turn off or on.");
+        }
+        return code;
+    }
+
+    /// <summary>Only reads, like <see cref="Check"/>.</summary>
+    private int Health()
+    {
+        output.WriteLine("Asking the drives and the event log. This can take a minute...");
+        return CountProblems(Show(checkHealth()), "A drive can also fail without a warning, so keep a backup of your files.");
+    }
+
+    private List<SecurityFinding> Show(IReadOnlyList<SecurityPart> parts)
+    {
         foreach (var part in parts)
         {
             output.WriteLine(part.Title);
@@ -170,17 +198,18 @@ internal sealed class CommandLine(
                     SecurityLevel.Note => "Note",
                     _ => "OK",
                 };
-                output.WriteLine($"  {level,-8} {OnOneLine(finding.Name)}: {OnOneLine(finding.Detail)}");
+                output.WriteLine($"  {level,-8} {OnOneLine(finding.Name).TrimEnd(':')}: {OnOneLine(finding.Detail)}");
             }
         }
-        var all = parts.SelectMany(p => p.Findings).ToList();
+        return parts.SelectMany(p => p.Findings).ToList();
+    }
+
+    /// <summary>Returns the exit code.</summary>
+    private int CountProblems(List<SecurityFinding> all, string note)
+    {
         var problems = all.Count(f => f.Level == SecurityLevel.Problem);
         var unknown = all.Count(f => !f.WasChecked);
-        output.WriteLine($"Done: {problems} problem(s), {unknown} not checked. This does not replace a virus scan.");
-        if (all.Any(f => f.Fix is not null))
-        {
-            output.WriteLine("Open Security Check in the window to change what it can turn off or on.");
-        }
+        output.WriteLine($"Done: {problems} problem(s), {unknown} not checked. {note}");
         return problems + unknown == 0 ? Done : SomeFailed;
     }
 
@@ -408,6 +437,45 @@ internal sealed class CommandLine(
     }
 
     // ─── Looking after a PC ─────────────────────────────────────────────────
+
+    private int Fix(List<string> names)
+    {
+        var chosen = names.Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(n => (Name: n, Repair: repairs.FirstOrDefault(r => r.Id.Equals(n, StringComparison.OrdinalIgnoreCase)))).ToList();
+        // All names first, so a typing mistake does not show after an hour of repairing something else.
+        if (chosen.Count == 0 || chosen.Any(c => c.Repair is null))
+        {
+            foreach (var (name, _) in chosen.Where(c => c.Repair is null))
+            {
+                output.WriteLine($"{name}: KASPAR does not know this problem.");
+            }
+            output.WriteLine("Choose one or more of these:");
+            foreach (var r in repairs)
+            {
+                output.WriteLine($"  {r.Id,-16} {r.Name}. {r.Description}");
+            }
+            return NotStarted;
+        }
+        if (IsBlocked())
+        {
+            return NotStarted;
+        }
+        var parts = chosen.Select(c => c.Repair!).Select(r => new BackupPart(r.Name, r.Description, true, (_, log) =>
+        {
+            var shown = 0;
+            r.Run(percent =>
+            {
+                // The tools report every tenth of a percent, and the output may go to a file.
+                if (percent / 10 > shown / 10)
+                {
+                    shown = percent;
+                    log($"{percent}%");
+                }
+            });
+            return new BackupOutcome($"repaired {r.Name}", r.NeedsRestart);
+        })).ToList();
+        return RunParts(parts, all: false, "", RepairTool, "Run").Failed == 0 ? Done : SomeFailed;
+    }
 
     /// <param name="all">Also the kinds that are not ticked from the start in the window.</param>
     private int Clean(bool all)

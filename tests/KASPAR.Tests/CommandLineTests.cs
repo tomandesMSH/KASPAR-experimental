@@ -17,6 +17,8 @@ public sealed class CommandLineTests : IDisposable
     private IReadOnlyList<SecurityPart> _security = [];
     private string? _obstacle;
     private readonly List<CleanupArea> _areas = [];
+    private IReadOnlyList<SecurityPart> _health = [];
+    private readonly List<Repair> _repairs = [];
     private Func<IReadOnlyList<ProgramUpdate>> _findUpdates = () => [];
     private Func<ProgramUpdate, bool> _update = _ => false;
 
@@ -44,7 +46,7 @@ public sealed class CommandLineTests : IDisposable
     private int Run(params string[] args) => new CommandLine(
         _scripts, new FakeRegistry(), 19045, _output, () => Applied, () => History, () => Originals, () => _obstacle,
         () => _toolChanges, _toolSettings, () => _parts, _ => _parts, () => _security,
-        () => _areas, () => _findUpdates(), u => _update(u)).Execute(args);
+        () => _areas, () => _findUpdates(), u => _update(u), () => _health, _repairs).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -559,6 +561,89 @@ public sealed class CommandLineTests : IDisposable
         Assert.DoesNotContain("It must not look.", _output.ToString());
     }
 
+    // ─── Health and repairs ─────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData((int)SecurityLevel.Good, CommandLine.Done, "  OK       Disk: fine")]
+    [InlineData((int)SecurityLevel.Note, CommandLine.Done, "  Note     Disk: fine")]
+    [InlineData((int)SecurityLevel.Problem, CommandLine.SomeFailed, "  PROBLEM  Disk: fine")]
+    public void Health_runs_while_KASPAR_is_open_and_shows_problems_in_the_exit_code(int level, int expected, string line)
+    {
+        _obstacle = "KASPAR is open.";
+        _health = [new("Drives", [new("Disk", (SecurityLevel)level, "fine")])];
+        Assert.Equal(expected, Run("--health"));
+        Assert.Contains(line, _output.ToString());
+        Assert.Empty(History.Entries);
+    }
+
+    [Fact]
+    public void Health_shows_the_letter_of_a_drive_with_one_colon()
+    {
+        _health = [new("Free space", [new("C:", SecurityLevel.Good, "9 GB free")])];
+        Run("--health");
+        Assert.Contains(" C: 9 GB free", _output.ToString());
+    }
+
+    [Fact]
+    public void Health_that_is_not_known_is_not_reported_as_fine()
+    {
+        _health = [new("Drives", [SecurityFinding.NotChecked("Drives", "no answer")])];
+        Assert.Equal(CommandLine.SomeFailed, Run("--health"));
+        Assert.Contains("0 problem(s), 1 not checked", _output.ToString());
+    }
+
+    private readonly List<string> _repaired = [];
+
+    private void AddRepair(string id, Exception? error = null, bool needsRestart = false) =>
+        _repairs.Add(new Repair(id, $"Problem {id}", "What it does", percent =>
+        {
+            if (error is not null) throw error;
+            foreach (var p in new[] { 3, 12, 15, 20, 100 }) percent(p);
+            _repaired.Add(id);
+        }, needsRestart));
+
+    [Fact]
+    public void Fix_repairs_only_what_was_asked_for_and_goes_on_after_a_failure()
+    {
+        AddRepair("bad", new InvalidOperationException("no luck"));
+        AddRepair("good", needsRestart: true);
+        AddRepair("other");
+
+        Assert.Equal(CommandLine.SomeFailed, Run("--fix", "bad", "GOOD", "good"));
+
+        Assert.Equal(["good"], _repaired);
+        Assert.Contains("failed: no luck", _output.ToString());
+        Assert.Contains("Restart the PC to finish.", _output.ToString());
+        Assert.Equal(["12%", "20%", "100%"], _output.ToString().Split('\n').Select(l => l.Trim()).Where(l => l.EndsWith('%')));
+        Assert.Equal("Fix Problems", Assert.Single(History.Entries).Name);
+    }
+
+    [Fact]
+    public void Fix_starts_nothing_if_one_name_is_wrong()
+    {
+        AddRepair("good");
+        Assert.Equal(CommandLine.NotStarted, Run("--fix", "good", "godo"));
+        Assert.Empty(_repaired);
+        Assert.Contains("godo: KASPAR does not know", _output.ToString());
+        Assert.Contains("Problem good. What it does", _output.ToString());
+    }
+
+    [Fact]
+    public void Fix_needs_the_same_as_the_window()
+    {
+        AddRepair("good");
+        _obstacle = "This needs administrator rights.";
+        Assert.Equal(CommandLine.NotStarted, Run("--fix", "good"));
+        Assert.Empty(_repaired);
+    }
+
+    [Fact]
+    public void Every_repair_has_a_name_for_the_command_line()
+    {
+        Assert.All(Repairs.All, r => Assert.Matches("^[a-z]+(-[a-z]+)*$", r.Id));
+        Assert.Distinct(Repairs.All.Select(r => r.Id));
+    }
+
     [Fact]
     public void List_shows_ids_and_states()
     {
@@ -575,6 +660,8 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("--apply", "")]
     [InlineData("--list", "x")]
     [InlineData("--check", "x")]
+    [InlineData("--health", "x")]
+    [InlineData("--fix")]
     [InlineData("--clean", "x")]
     [InlineData("--clean", "--all", "x")]
     [InlineData("--update-programs", "x")]
