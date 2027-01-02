@@ -69,7 +69,7 @@ internal static partial class PcBackup
         if (HasFiles(Path.Combine(folder, DriversFolder), "*.inf"))
         {
             parts.Add(new("Drivers", "Windows only uses those that fit this PC and are better than what it has", true,
-                (f, _) => RestoreDrivers(f, RunTool)));
+                (f, _) => RestoreDrivers(f, RunTool, () => Devices.Read().Count(d => d.NeedsDriver))));
         }
         if (HasFiles(Path.Combine(folder, WifiFolder), "*.xml"))
         {
@@ -178,17 +178,31 @@ internal static partial class PcBackup
         return new BackupOutcome($"{saved} driver(s) saved");
     }
 
-    internal static BackupOutcome RestoreDrivers(string folder, Runner run)
+    /// <param name="countWithoutDriver">How many devices have no driver now.</param>
+    internal static BackupOutcome RestoreDrivers(string folder, Runner run, Func<int> countWithoutDriver)
     {
         // Windows checks the signature of each driver itself.
         var code = run("pnputil.exe", $"/add-driver \"{Path.Combine(folder, DriversFolder, "*.inf")}\" /subdirs /install");
         return code switch
         {
-            0 => new BackupOutcome("drivers added"),
-            NothingToDo => new BackupOutcome("this PC already has the best drivers"),
+            0 => new BackupOutcome("drivers added" + StillWithoutDriver(countWithoutDriver)),
+            NothingToDo => new BackupOutcome("Windows found none that is better than what this PC has" + StillWithoutDriver(countWithoutDriver)),
+            // Too early to count: some devices only get their driver in the restart.
             RestartRequired or RestartStarted => new BackupOutcome("drivers added", NeedsRestart: true),
             _ => throw new InvalidOperationException($"Windows did not accept all drivers (error {code})"),
         };
+    }
+
+    private static string StillWithoutDriver(Func<int> count)
+    {
+        try
+        {
+            return count() is > 0 and var devices ? $", {devices} device(s) still have none. Device Problems shows them" : "";
+        }
+        catch (InvalidOperationException)
+        {
+            return ""; // the drivers were added all the same
+        }
     }
 
     // ─── Wi-Fi ──────────────────────────────────────────────────────────────

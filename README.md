@@ -62,7 +62,7 @@ start /wait KASPAR.exe --features on NetFx3
 start /wait KASPAR.exe --updates pause 14
 ```
 
-`--health` shows the condition of the drives and the battery, the free space, whether the drives are encrypted, and the crashes of the last 30 days. It changes nothing and never shows a recovery key. `--fix` runs repairs of Fix Problems: `taskbar`, `printer`, `network`, `windows-update`, `clock` and `system-files`, one or more of them.
+`--health` shows the condition of the drives and the battery, the free space, whether the drives are encrypted, the devices that have no driver or an error, and the crashes of the last 30 days. It changes nothing and never shows a recovery key. `--fix` runs repairs of Fix Problems: `taskbar`, `printer`, `network`, `windows-update`, `clock` and `system-files`, one or more of them.
 
 `--clean` deletes what Free Up Space ticks from the start: old temporary files and old update downloads. With `--all` at the end it also deletes the browser and graphics caches, the crash reports and everything in the Recycle Bin. `--update-programs` updates the programs that have a newer version in winget, the package manager of Windows. An open program may be closed for that, so save your work first. With `--all` it includes the ones that usually update themselves.
 

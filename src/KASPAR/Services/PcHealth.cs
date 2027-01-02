@@ -3,8 +3,8 @@ using KASPAR.Services.Tweaks;
 namespace KASPAR.Services;
 
 /// <summary>
-/// The condition of the drives, the battery and Windows in one list, for the command line. The window shows the same in
-/// Drives &amp; BitLocker, Sleep &amp; Battery and Crash History. Changes nothing and never contains a recovery key.
+/// The condition of the drives, the battery, the devices and Windows in one list, for the command line. The window shows the same
+/// in Drives &amp; BitLocker, Sleep &amp; Battery, Device Problems and Crash History. Changes nothing and never contains a recovery key.
 /// </summary>
 internal static class PcHealth
 {
@@ -15,11 +15,11 @@ internal static class PcHealth
 
     /// <summary>Takes some seconds.</summary>
     public static IReadOnlyList<SecurityPart> Read() =>
-        Read(Drives.Read, FreeSpace, Batteries.List, CrashHistory.Read, AdminService.IsElevated());
+        Read(Drives.Read, FreeSpace, Batteries.List, Devices.Read, CrashHistory.Read, AdminService.IsElevated());
 
     internal static IReadOnlyList<SecurityPart> Read(
         Func<DriveReport> drives, Func<IReadOnlyList<SecurityFinding>> freeSpace, Func<IReadOnlyList<Battery>> batteries,
-        Func<CrashReport> crashes, bool isElevated)
+        Func<IReadOnlyList<DeviceProblem>> devices, Func<CrashReport> crashes, bool isElevated)
     {
         // Asked once for two parts, because PowerShell has to start for it.
         var report = new Lazy<DriveReport>(drives);
@@ -29,6 +29,7 @@ internal static class PcHealth
             new("Free space", Try("Free space", freeSpace)),
             new("Encryption", Try("Encryption", () => Encryption(report.Value, isElevated))),
             new("Battery", Try("Battery", () => batteries().Select(Describe).ToList())),
+            new("Devices", Try("Devices", () => Describe(devices()))),
             new($"Crashes of the last {CrashHistory.Days} days", Try("Crashes", () => Crashes(crashes()))),
         }
         .Where(p => p.Findings.Count > 0) // a desktop PC has no battery
@@ -107,6 +108,13 @@ internal static class PcHealth
         < 80 => SecurityLevel.Note,
         _ => SecurityLevel.Good,
     }, battery.Condition);
+
+    private static IReadOnlyList<SecurityFinding> Describe(IReadOnlyList<DeviceProblem> devices) => devices.Count == 0
+        ? [new("All devices", SecurityLevel.Good, "Windows reports no problem")]
+        : devices.Select(d => new SecurityFinding(d.Name, d.Level, string.Join(". ", new[]
+        {
+            d.About, d.State, d.NeedsDriver ? d.HardwareId ?? "" : "",
+        }.Where(t => t.Length > 0)))).ToList();
 
     private static IReadOnlyList<SecurityFinding> Crashes(CrashReport report)
     {

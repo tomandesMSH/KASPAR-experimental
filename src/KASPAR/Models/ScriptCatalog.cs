@@ -786,6 +786,15 @@ public static class ScriptCatalog
                 },
                 new()
                 {
+                    Id = "devices",
+                    Name = "Device Problems",
+                    Description = "Finds missing drivers and devices that do not work",
+                    Tag = ScriptTag.Safe,
+                    Dialog = DevicesDialog.ShowAsync,
+                    Interactive = true,
+                },
+                new()
+                {
                     Id = "pcbackup",
                     Name = "Back Up for Reinstall",
                     Description = "Saves drivers, Wi-Fi networks and which programs you have",

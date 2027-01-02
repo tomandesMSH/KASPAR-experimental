@@ -404,7 +404,7 @@ public sealed class SystemTests : IDisposable
             return; // this PC only uses drivers that come with Windows
         }
         // They are all installed already, so this changes nothing.
-        PcBackup.RestoreDrivers(_dir, run);
+        PcBackup.RestoreDrivers(_dir, run, () => 0);
     }
 
     [SystemFact]
@@ -450,6 +450,27 @@ public sealed class SystemTests : IDisposable
         {
             Assert.All(volumes, v => Assert.NotNull(v.Protection));
         }
+    }
+
+    [SystemFact]
+    public void A_device_that_is_turned_off_is_found_and_turned_on_again()
+    {
+        // Only lists other devices, and nothing on the machine of the workflow needs it.
+        const string id = @"ROOT\COMPOSITEBUS\0000";
+        var before = Devices.Read();
+        Assert.All(before, d => Assert.NotEqual(0u, d.Code));
+        if (SystemCommand.Run("pnputil.exe", $"/disable-device \"{id}\"", TimeSpan.FromMinutes(2)) != 0)
+        {
+            return; // this PC does not have it, or cannot do without it
+        }
+
+        var device = Assert.Single(Devices.Read(), d => d.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal((Devices.TurnedOff, DeviceFix.TurnOn), (device.Code, device.Fix));
+        Assert.NotEqual("Unknown device", device.Name);
+        Assert.NotNull(device.HardwareId);
+
+        Assert.False(Devices.Repair(device));
+        Assert.Equal(before.Select(d => d.Id), Devices.Read().Select(d => d.Id));
     }
 
     [SystemFact]

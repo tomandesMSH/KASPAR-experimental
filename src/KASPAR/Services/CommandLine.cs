@@ -48,8 +48,9 @@ internal sealed class CommandLine(
         KASPAR.exe --check               Shows what Security Check finds and changes nothing. The exit code is 1
                                          if there is a problem or something could not be checked
         KASPAR.exe --health              Shows the condition of the drives and the battery, the free space, the
-                                         encryption and recent crashes, and changes nothing. The exit code is 1
-                                         if there is a problem or something could not be checked
+                                         encryption, devices without a driver or with an error and recent
+                                         crashes, and changes nothing. The exit code is 1 if there is a problem
+                                         or something could not be checked
         KASPAR.exe --fix <problem> ...   Runs repairs of Fix Problems one after another. Without a problem it
                                          lists the ones it knows
         KASPAR.exe --clean               Deletes what Free Up Space ticks from the start: temporary files and old
@@ -239,7 +240,7 @@ internal sealed class CommandLine(
     /// <summary>Only reads, like <see cref="Check"/>.</summary>
     private int Health()
     {
-        output.WriteLine("Asking the drives and the event log. This can take a minute...");
+        output.WriteLine("Asking the drives, the devices and the event log. This can take a minute...");
         return CountProblems(Show(checkHealth()), "A drive can also fail without a warning, so keep a backup of your files.");
     }
 
