@@ -854,7 +854,7 @@ $box = Wait-For 'the box for the drivers' {
 $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
 Start-Sleep -Seconds 1
 Save-Screenshot '26-backup'
-Click-Button 'Back up (4)'
+Click-Button 'Back up (6)'
 Click-Button 'Done - Close' -seconds 180
 Wait-For 'the backup in the status line' { Find-Named 'Back Up for Reinstall: * program(s) listed*; *saved in *' } | Out-Null
 $backup = Get-ChildItem ([Environment]::GetFolderPath('MyDocuments')) -Directory -Filter 'KASPAR backup *' | Select-Object -First 1
@@ -875,7 +875,10 @@ $featuresFile = Join-Path $backup.FullName 'Windows features.txt'
 $savedFeatures = if (Test-Path $featuresFile) { Get-Content $featuresFile } else { @() }
 Write-Host "Windows features in the backup: $($savedFeatures -join '; ')"
 if ([bool] ($savedFeatures -match '^TelnetClient ') -ne (Test-Telnet)) { throw 'The backup is wrong about the Telnet client.' }
-foreach ($rest in $backupProfile, $featuresFile, (Join-Path $backup.FullName 'Power plans')) { if (Test-Path $rest) { Remove-Item $rest -Recurse } }
+# The startup program was turned off with the tool at the beginning.
+$startupFile = Join-Path $backup.FullName 'Startup apps that are off.txt'
+if (-not (Test-Path $startupFile) -or (Get-Content $startupFile) -notcontains "Program: $startupName") { throw 'The backup does not hold the startup program that is off.' }
+foreach ($rest in $backupProfile, $featuresFile, $startupFile, (Join-Path $backup.FullName 'Power plans')) { if (Test-Path $rest) { Remove-Item $rest -Recurse } }
 Click-Button 'Open Back Up for Reinstall'
 Click-Button 'Restore...'
 Wait-For 'a restore window without anything to restore' { Find-Named 'No backup with something to restore in *' } | Out-Null
@@ -1212,6 +1215,19 @@ Run-Command '--features off TelnetClient' 0 | Out-Null
 if (Test-Telnet) { throw 'The command line did not turn the Telnet client off.' }
 Run-Command '--features on TelnetClient' 0 | Out-Null
 if (-not (Test-Telnet)) { throw 'The command line did not turn the Telnet client on.' }
+# The startup program. It is off at the end, for the backup below.
+if ((Run-Command '--startup' 0) -notmatch "(?m)^On +$startupName +") { throw 'The command line does not list the startup program as on.' }
+Run-Command "--startup off `"$startupName`" --all" 2 | Out-Null
+$text = Run-Command "--startup off `"$startupName`" NoSuchProgram" 0
+if ($text -notlike '*NoSuchProgram: skipped*') { throw 'The command line does not say that a startup program is missing.' }
+$startupState = { ((Get-ItemProperty "$currentVersion\Explorer\StartupApproved\Run").$startupName)[0] }
+if ((& $startupState) -ne 3) { throw 'The command line did not turn the startup program off.' }
+# A network drive as Windows saves it. The server does not exist, and nothing connects before the next sign-in.
+$networkDrive = 'HKCU:\Network\Q'
+New-Item $networkDrive -Force | Out-Null
+Set-ItemProperty $networkDrive 'RemotePath' '\\kaspar-check\files'
+Set-ItemProperty $networkDrive 'UserName' 0 -Type DWord
+Set-ItemProperty $networkDrive 'ProviderName' 'Microsoft Windows Network'
 # A backup with a tweak in it. The drivers are not put back, and the programs are known ones that must not be installed.
 $backupParent = Join-Path $env:TEMP 'kaspar backups'
 Run-Command "--apply `"$commandProfile`"" 0 | Out-Null
@@ -1225,11 +1241,17 @@ if ((Get-Content (Join-Path $backup 'kaspar-profile.json') -Raw | ConvertFrom-Js
 if (Test-Path (Join-Path $backup 'Wi-Fi')) { throw 'The backup holds passwords nobody asked for.' }
 Run-Command "--revert `"$commandProfile`"" 0 | Out-Null
 Run-Command '--features off TelnetClient' 0 | Out-Null
+Run-Command "--startup on `"$startupName`"" 0 | Out-Null
+if ((& $startupState) -ne 2) { throw 'The command line did not turn the startup program on.' }
+Remove-Item $networkDrive
 foreach ($rest in 'Drivers', 'Power plans') { if (Test-Path (Join-Path $backup $rest)) { Remove-Item (Join-Path $backup $rest) -Recurse } }
 Set-Content (Join-Path $backup 'winget.json') '{"Sources":[{"SourceDetails":{"Name":"winget"},"Packages":[{"PackageIdentifier":"jqlang.jq"}]}]}'
 $text = Run-Command "--restore `"$backupParent`"" 0
 if ($text -notlike '*Programs: left out*') { throw 'The command line does not say that programs are left out.' }
 if (-not (Test-Telnet)) { throw 'The command line did not turn the Telnet client from the backup on.' }
+if ((& $startupState) -ne 3) { throw 'The command line did not turn the startup program from the backup off.' }
+if ((Get-ItemProperty $networkDrive -ErrorAction Ignore).RemotePath -ne '\\kaspar-check\files') { throw 'The command line did not add the network drive from the backup.' }
+Remove-Item $networkDrive
 if ($text -notlike '*Detailed Shutdown: turned on*') { throw 'The command line did not restore the tweak.' }
 if ((Run-Command '--list' 0) -notmatch '(?m)^On +detailedsd ') { throw 'The restored tweak is not on.' }
 Run-Command "--revert `"$commandProfile`"" 0 | Out-Null
