@@ -10,7 +10,7 @@ namespace KASPAR.Services;
 /// Turns the tweaks of a profile on or off, makes and restores backups, checks the security and the condition,
 /// looks why the PC is slow or the internet or Windows Update does not work, finds and closes the programs that use a file,
 /// repairs common problems, deletes leftover files, updates programs,
-/// uninstalls apps, turns Windows features and startup apps on or off, pauses Windows Update and uninstalls updates without a window,
+/// uninstalls apps, turns Windows features and startup apps on or off, keeps programs from going online, pauses Windows Update and uninstalls updates without a window,
 /// for scripts that set up or look after a PC.
 /// A profile holds known ids only, so this can do nothing the window could not do.
 /// </summary>
@@ -27,7 +27,9 @@ internal sealed class CommandLine(
     Func<IReadOnlyList<StartupApp>> findStartupApps, Action<StartupApp, bool> setStartupApp,
     Func<ConnectionReport> checkConnection, Func<SlowPcReport> checkSpeed,
     Func<UpdateReport> checkUpdates, Func<InstalledUpdate, Action<int>, bool> uninstallUpdate,
-    Func<string, FilesInUseReport> findFileUsers, Func<FileUser, bool> endFileUser)
+    Func<string, FilesInUseReport> findFileUsers, Func<FileUser, bool> endFileUser,
+    Func<string, (string Path, bool Changed)> blockProgram, Action<string> allowProgram,
+    Func<IReadOnlyList<ConnectedProgram>> findConnected)
 {
     /// <summary>Exit codes. A tweak that this PC does not have is no failure, so one profile fits different PCs.</summary>
     public const int Done = 0, SomeFailed = 1, NotStarted = 2;
@@ -40,8 +42,8 @@ internal sealed class CommandLine(
                                          turns off the services and telemetry tasks that it turned on again
         KASPAR.exe --revert-all          Turns off the tweaks that were turned on with KASPAR, and puts back
                                          services, DNS servers, region, update pause, Windows version lock,
-                                         power plan, wake settings, Windows features, startup apps,
-                                         app permissions and right-click menu items
+                                         power plan, wake settings, Windows features, startup apps, blocked
+                                         programs, app permissions and right-click menu items
         KASPAR.exe --export <file>       Saves the tweaks that are on as a profile, with the services and
                                          app permissions that are off and the DNS provider
         KASPAR.exe --backup <folder>     Saves what Back Up for Reinstall ticks from the start in a new folder
@@ -94,6 +96,14 @@ internal sealed class CommandLine(
                                          Names that are not in the list are skipped
         KASPAR.exe --startup on <name> ...
                                          These start with Windows again
+        KASPAR.exe --internet            Lists the programs that were blocked with KASPAR and the ones that are
+                                         connected right now, and changes nothing
+        KASPAR.exe --internet block <program> ...
+                                         Keeps these from going online, with rules in Windows Firewall. Each is
+                                         the path of an .exe file. Not for parts of Windows and Store apps
+        KASPAR.exe --internet allow <program> ...
+                                         These can go online again. The name alone, such as game.exe, is enough.
+                                         Programs that are not blocked are skipped
         KASPAR.exe --updates             Shows whether Windows Update is paused and whether Windows stays on a
                                          version, and changes nothing
         KASPAR.exe --updates pause <days>
@@ -117,7 +127,7 @@ internal sealed class CommandLine(
     private static readonly string[] Commands =
     [
         "--apply", "--revert", "--revert-all", "--reapply", "--export", "--backup", "--restore", "--check",
-        "--health", "--slow", "--connection", "--in-use", "--fix", "--clean", "--update-programs", "--uninstall-apps", "--features", "--startup",
+        "--health", "--slow", "--connection", "--in-use", "--fix", "--clean", "--update-programs", "--uninstall-apps", "--features", "--startup", "--internet",
         "--updates", "--list", "--help",
     ];
 
@@ -133,7 +143,7 @@ internal sealed class CommandLine(
     private const string BackupTool = "Back Up for Reinstall", CleanupTool = "Free Up Space", UpdateTool = "Update Programs",
         RepairTool = "Fix Problems", AppsTool = "Uninstall Apps", UpdatesTool = "Windows Updates",
         UpdateProblemsTool = "Update Problems", FilesInUseTool = "File in Use",
-        FeaturesTool = "Windows Features", StartupTool = "Startup Apps";
+        FeaturesTool = "Windows Features", StartupTool = "Startup Apps", InternetTool = "Block Internet Access";
 
     /// <summary>False for anything unknown, such as the arguments of the updater; the window opens then as always.</summary>
     public static bool IsCommand(IReadOnlyList<string> args) =>
@@ -153,7 +163,8 @@ internal sealed class CommandLine(
             (app, everyone) => (everyone ? AppPackages.RemoveForEveryoneAsync(app) : AppPackages.RemoveAsync(app)).GetAwaiter().GetResult(),
             OptionalFeatures.List, OptionalFeatures.Set, () => OfThisUser(StartupApps.List), StartupApps.SetEnabled,
             ConnectionCheck.Read, SlowPcCheck.Read, UpdateCheck.Read, UpdateCheck.Uninstall,
-            path => FilesInUse.Read(path), user => FilesInUse.Close(user, end: true)).Execute(args);
+            path => FilesInUse.Read(path), user => FilesInUse.Close(user, end: true),
+            BlockedPrograms.Block, BlockedPrograms.Allow, BlockedPrograms.Connected).Execute(args);
     }
 
     /// <summary>Listing does not ask for an obstacle first, and the apps of another account would be misleading.</summary>
@@ -221,6 +232,10 @@ internal sealed class CommandLine(
                     return ListStartupApps();
                 case ("--startup", > 2) when Is(args[1], "on") || Is(args[1], "off"):
                     return ChangeStartupApps(Is(args[1], "on"), args.Skip(2).ToList());
+                case ("--internet", 1):
+                    return ListInternet();
+                case ("--internet", > 2) when Is(args[1], "block") || Is(args[1], "allow"):
+                    return ChangeInternet(Is(args[1], "block"), args.Skip(2).ToList());
                 case ("--updates", 1):
                     return ShowUpdates();
                 case ("--updates", 2) when Is(args[1], "check"):
@@ -923,6 +938,89 @@ internal sealed class CommandLine(
         {
             output.WriteLine($"Could not read the startup apps: {ex.Message}");
             return null;
+        }
+    }
+
+    // ─── Programs that may not go online ────────────────────────────────────
+
+    /// <summary>Only reads, like <see cref="Check"/>.</summary>
+    private int ListInternet()
+    {
+        var blocked = BlockedPrograms.List(registry);
+        foreach (var program in blocked)
+        {
+            output.WriteLine($"{(program.IsActive ? "Blocked" : "Off"),-10} {OnOneLine(program.Path)}");
+        }
+        try
+        {
+            foreach (var program in findConnected().Where(c => !blocked.Any(b => b.IsActive && Is(b.Path, c.Path))))
+            {
+                output.WriteLine($"{"Connected",-10} {OnOneLine(program.Path)}");
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            output.WriteLine(ex.Message);
+            return NotStarted;
+        }
+        output.WriteLine($"{blocked.Count(b => b.IsActive)} program(s) blocked.");
+        WriteFirewallWarning();
+        return Done;
+    }
+
+    private int ChangeInternet(bool block, List<string> arguments)
+    {
+        var programs = arguments.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (programs.Any(p => p.Length == 0 || p.StartsWith("--", StringComparison.Ordinal)))
+        {
+            output.WriteLine("Only programs can follow. --internet alone lists them.");
+            return NotStarted;
+        }
+        if (IsBlocked())
+        {
+            return NotStarted;
+        }
+
+        var parts = new List<BackupPart>();
+        if (block)
+        {
+            parts.AddRange(programs.Select(p => new BackupPart(OnOneLine(p), "", true, (_, _) =>
+            {
+                var (path, changed) = blockProgram(FullPath(p));
+                return new BackupOutcome($"{(changed ? "blocked" : "already blocked:")} {path}");
+            })));
+        }
+        else
+        {
+            var present = BlockedPrograms.List(registry);
+            foreach (var program in programs)
+            {
+                var found = present.Where(b => Is(b.Path, program) || Is(BlockedPrograms.NameOf(b.Path), program)).ToList();
+                if (found.Count == 0)
+                {
+                    output.WriteLine($"{OnOneLine(program)}: skipped, not blocked with KASPAR");
+                }
+                parts.AddRange(found.Select(b => new BackupPart(OnOneLine(b.Path), "", true, (_, _) =>
+                {
+                    allowProgram(b.Path);
+                    return new BackupOutcome($"allowed {OnOneLine(b.Path)}");
+                })));
+            }
+            parts = parts.DistinctBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+        var failed = RunParts(parts, all: false, "", InternetTool, "Run").Failed;
+        if (block)
+        {
+            WriteFirewallWarning();
+        }
+        return failed == 0 ? Done : SomeFailed;
+    }
+
+    private void WriteFirewallWarning()
+    {
+        if (BlockedPrograms.Warning(registry) is { } warning)
+        {
+            output.WriteLine(warning);
         }
     }
 

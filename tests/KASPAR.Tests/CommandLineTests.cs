@@ -35,6 +35,7 @@ public sealed class CommandLineTests : IDisposable
     private Func<InstalledUpdate, Action<int>, bool> _uninstallUpdate = (_, _) => false;
     private Func<string, FilesInUseReport> _fileUsers = path => new(path, [], 1, 0);
     private Func<FileUser, bool> _endFileUser = _ => true;
+    private Func<IReadOnlyList<ConnectedProgram>> _findConnected = () => [];
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
@@ -65,7 +66,9 @@ public sealed class CommandLineTests : IDisposable
         () => _findFeatures(), (feature, on, percent) => _setFeature(feature, on, percent),
         () => _findStartupApps(), (app, on) => _setStartupApp(app, on),
         () => _connection(), () => _slow(), () => _updates(), (u, percent) => _uninstallUpdate(u, percent),
-        path => _fileUsers(path), user => _endFileUser(user)).Execute(args);
+        path => _fileUsers(path), user => _endFileUser(user),
+        path => (path, BlockedPrograms.Block(path, _registry, Firewall.Run)), path => BlockedPrograms.Allow(path, _registry, Firewall.Run),
+        () => _findConnected()).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -884,6 +887,55 @@ public sealed class CommandLineTests : IDisposable
         Assert.Equal(CommandLine.NotStarted, Run("--in-use", "a.txt", "--end"));
     }
 
+    private FakeFirewall Firewall => new(_registry);
+
+    private IEnumerable<string> Blocked => BlockedPrograms.List(_registry).Select(p => p.Path);
+
+    [Fact]
+    public void Lists_the_programs_that_are_blocked_or_connected()
+    {
+        _obstacle = "KASPAR is open.";
+        BlockedPrograms.Block(@"C:\Games\game.exe", _registry, Firewall.Run);
+        _findConnected = () => [new(@"C:\Games\Game.exe", 1, null), new(@"C:\chat.exe", 2, null)];
+
+        Assert.Equal(CommandLine.Done, Run("--internet"));
+
+        Assert.Equal([@"Blocked    C:\Games\game.exe", @"Connected  C:\chat.exe", "1 program(s) blocked."],
+            _output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+        Assert.Empty(History.Entries);
+
+        _findConnected = () => throw new InvalidOperationException("no answer");
+        Assert.Equal(CommandLine.NotStarted, Run("--internet"));
+    }
+
+    [Fact]
+    public void Allows_programs_by_name_or_path_and_skips_the_others()
+    {
+        foreach (var path in new[] { @"C:\Games\game.exe", @"D:\game.exe", @"C:\chat.exe", @"C:\mail.exe" })
+        {
+            BlockedPrograms.Block(path, _registry, Firewall.Run);
+        }
+
+        Assert.Equal(CommandLine.Done, Run("--internet", "allow", "GAME.exe", @"D:\game.exe", @"c:\chat.exe", "other.exe"));
+
+        Assert.Equal([@"C:\mail.exe"], Blocked);
+        Assert.Contains("other.exe: skipped, not blocked with KASPAR", _output.ToString());
+        Assert.Equal(["Block Internet Access"], History.Entries.Select(e => e.Name));
+        Assert.DoesNotContain("failed", _output.ToString());
+    }
+
+    [Fact]
+    public void A_program_that_cannot_be_blocked_shows_in_the_exit_code()
+    {
+        Assert.Equal(CommandLine.SomeFailed, Run("--internet", "block", "notes.txt"));
+        Assert.Contains("failed: ", _output.ToString());
+        Assert.Empty(Blocked);
+
+        _obstacle = "KASPAR is open.";
+        Assert.Equal(CommandLine.NotStarted, Run("--internet", "block", "game.exe"));
+        Assert.Equal(CommandLine.NotStarted, Run("--internet", "allow", "game.exe"));
+    }
+
     private DateTimeOffset? PausedUntil => WindowsUpdates.PausedUntil(_registry, DateTimeOffset.Now);
 
     [Theory]
@@ -1125,6 +1177,10 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("--startup", "off")]
     [InlineData("--startup", "off", "")]
     [InlineData("--startup", "off", "Steam", "--all")]
+    [InlineData("--internet", "x")]
+    [InlineData("--internet", "block")]
+    [InlineData("--internet", "allow", "")]
+    [InlineData("--internet", "block", "a.exe", "--all")]
     [InlineData("--updates", "check", "x")]
     [InlineData("--updates", "uninstall")]
     [InlineData("--updates", "x")]
