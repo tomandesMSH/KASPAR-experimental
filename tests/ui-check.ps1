@@ -1218,7 +1218,9 @@ if (Test-Path $printJob) { throw 'The command line did not empty the print queue
 Set-Service Spooler -StartupType $startBefore
 # The taskbar has to come back after a repair that closes Explorer.
 if ((Run-Command '--fix icons folder-views' 0) -notlike '*repaired Icons or previews are wrong*') { throw 'The command line does not say that it repaired the icons.' }
-Wait-For 'the taskbar after the repair' { Get-Process explorer -ErrorAction SilentlyContinue } | Out-Null
+# Not with Wait-For, because the window of KASPAR is closed here.
+for ($i = 0; $i -lt 20 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { throw 'The taskbar did not come back after the repair.' }
 # --update-programs is not run, because it would update everything on this machine. Only wrong use, which starts nothing.
 Run-Command '--update-programs jq' 2 | Out-Null
 # The test app once more, this time uninstalled from the command line. All other apps have to stay.
