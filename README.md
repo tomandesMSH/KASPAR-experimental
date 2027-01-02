@@ -69,9 +69,9 @@ start /wait KASPAR.exe --updates pause 14
 
 `--slow` finds out what makes the PC slow right now, so use it while it is slow. It measures for five seconds which programs keep the processor, the memory and the Windows drive busy, whether the processor runs slower than it should, for example because of heat, and whether drivers take too much. It says what the main reason is and what helps. It changes nothing and ends no program.
 
-`--connection` finds out why the internet is slow or does not work. It looks at the adapter, the router, the internet behind it, the DNS servers, a proxy and the clock, and says which one is the reason and what helps. For that it pings the router and public servers of Cloudflare and Quad9, tries to reach one of Google too, asks the DNS servers of the PC for example.com and opens two addresses of Microsoft. It changes nothing.
+`--connection` finds out why the internet is slow or does not work. It looks at the adapter, the router, the internet behind it, the DNS servers, a proxy and the clock, and says which one is the reason and what helps. For that it pings the router and public servers of Cloudflare and Quad9, tries to reach one of Google too, asks the DNS servers of the PC for example.com and opens two or three addresses of Microsoft. It changes nothing.
 
-`--fix` runs repairs of Fix Problems: `taskbar`, `icons`, `folder-views`, `search`, `sound`, `store`, `printer`, `network`, `windows-update`, `clock` and `system-files`, one or more of them.
+`--fix` runs repairs of Fix Problems: `taskbar`, `printer`, `network`, `search`, `sound`, `store`, `icons`, `folder-views`, `windows-update`, `clock` and `system-files`, one or more of them.
 
 `--clean` deletes what Free Up Space ticks from the start: old temporary files and old update downloads. With `--all` at the end it also deletes the browser and graphics caches, the crash reports and everything in the Recycle Bin. `--update-programs` updates the programs that have a newer version in winget, the package manager of Windows. An open program may be closed for that, so save your work first. With `--all` it includes the ones that usually update themselves.
 
