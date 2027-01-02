@@ -960,7 +960,7 @@ $box = Wait-For 'the box for the drivers' {
 $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
 Start-Sleep -Seconds 1
 Save-Screenshot '26-backup'
-Click-Button 'Back up (6)'
+Click-Button 'Back up (7)'
 Click-Button 'Done - Close' -seconds 180
 Wait-For 'the backup in the status line' { Find-Named 'Back Up for Reinstall: * program(s) listed*; *saved in *' } | Out-Null
 $backup = Get-ChildItem ([Environment]::GetFolderPath('MyDocuments')) -Directory -Filter 'KASPAR backup *' | Select-Object -First 1
@@ -1380,6 +1380,7 @@ Set-ItemProperty $networkDrive 'ProviderName' 'Microsoft Windows Network'
 # A backup with a tweak in it. The drivers are not put back, and the programs are known ones that must not be installed.
 $backupParent = Join-Path $env:TEMP 'kaspar backups'
 Run-Command "--apply `"$commandProfile`"" 0 | Out-Null
+Run-Command "--internet block `"$onlineProgram`"" 0 | Out-Null
 $text = Run-Command "--backup `"$backupParent`"" 0
 if ($text -notlike '*Wi-Fi networks and passwords: left out*') { throw 'The command line does not say that passwords are left out.' }
 $backup = @(Get-ChildItem $backupParent -Directory -Filter 'KASPAR backup *')
@@ -1392,6 +1393,8 @@ Run-Command "--revert `"$commandProfile`"" 0 | Out-Null
 Run-Command '--features off TelnetClient' 0 | Out-Null
 Run-Command "--startup on `"$startupName`"" 0 | Out-Null
 if ((& $startupState) -ne 2) { throw 'The command line did not turn the startup program on.' }
+Run-Command '--internet allow kaspar-online.exe' 0 | Out-Null
+if (-not (Test-Online)) { throw 'The command line did not allow the program before the restore.' }
 Remove-Item $networkDrive
 foreach ($rest in 'Drivers', 'Power plans') { if (Test-Path (Join-Path $backup $rest)) { Remove-Item (Join-Path $backup $rest) -Recurse } }
 Set-Content (Join-Path $backup 'winget.json') '{"Sources":[{"SourceDetails":{"Name":"winget"},"Packages":[{"PackageIdentifier":"jqlang.jq"}]}]}'
@@ -1401,6 +1404,9 @@ if (-not (Test-Telnet)) { throw 'The command line did not turn the Telnet client
 if ((& $startupState) -ne 3) { throw 'The command line did not turn the startup program from the backup off.' }
 if ((Get-ItemProperty $networkDrive -ErrorAction Ignore).RemotePath -ne '\\kaspar-check\files') { throw 'The command line did not add the network drive from the backup.' }
 Remove-Item $networkDrive
+if (Test-Online) { throw 'The command line did not block the program from the backup.' }
+Run-Command '--internet allow kaspar-online.exe' 0 | Out-Null
+if (-not (Test-Online)) { throw 'The restored block cannot be taken back.' }
 if ($text -notlike '*Detailed Shutdown: turned on*') { throw 'The command line did not restore the tweak.' }
 if ((Run-Command '--list' 0) -notmatch '(?m)^On +detailedsd ') { throw 'The restored tweak is not on.' }
 Run-Command "--revert `"$commandProfile`"" 0 | Out-Null
