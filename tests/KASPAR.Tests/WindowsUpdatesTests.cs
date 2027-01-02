@@ -25,6 +25,15 @@ public sealed class WindowsUpdatesTests : IDisposable
     }
 
     [Fact]
+    public void A_longer_pause_is_not_shortened()
+    {
+        Assert.Equal(Now.AddDays(7), WindowsUpdates.PauseAtLeast(_registry, Store(), Now, Now.AddDays(7)));
+        Assert.Equal(Now.AddDays(14), WindowsUpdates.PauseAtLeast(_registry, Store(), Now, Now.AddDays(14)));
+        Assert.Equal(Now.AddDays(14), WindowsUpdates.PauseAtLeast(_registry, Store(), Now, Now.AddDays(7)));
+        Assert.Equal(Now.AddDays(14), WindowsUpdates.PausedUntil(_registry, Now));
+    }
+
+    [Fact]
     public void Pause_writes_all_six_values_in_UTC_and_resume_removes_them()
     {
         _registry.Values[Setting("ActiveHoursStart")] = 8;

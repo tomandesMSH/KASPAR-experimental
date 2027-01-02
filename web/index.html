@@ -609,7 +609,7 @@
   <section class="block" id="tweaks">
     <div class="wrap">
       <div class="section-head">
-        <h2>72 tweaks, nothing hidden</h2>
+        <h2>73 tweaks, nothing hidden</h2>
         <p class="lede">Each one writes values Windows already reads. Pick a tweak to see exactly what it changes and what Revert puts back.</p>
       </div>
       <div class="explorer">
@@ -783,6 +783,8 @@ const CATALOG = [
       r(HKLM, "SOFTWARE\\Policies\\Microsoft\\Edge", "BackgroundModeEnabled", DW, "0", "deleted") ] },
     { id: "windowsupdates", app: "Windows Updates", appDesc: "Pauses updates or keeps your version of Windows", interactive: true,
       name: "Windows updates", desc: "Pauses updates for one week up to three months, resumes them, or keeps Windows on its current yearly version.", tag: "Moderate", docs: null, note: "While updates are paused you get no security fixes either. The pause uses the same values as Settings, where the longest one is five weeks, so Windows may shorten a longer pause. Staying on a version is a policy made for Windows Pro; Windows Home may ignore it." },
+    { id: "updateproblems", app: "Update Problems", appDesc: "Why updates fail, and uninstalls one that causes trouble", interactive: true,
+      name: "Update problems", desc: "Says which Windows updates failed and what helps, whether a service, a policy, a full drive or a pending restart holds updates back, and how old the last monthly update is. Can also uninstall an update.", tag: "Moderate", docs: null, note: "Checking changes nothing. Uninstalling an update takes away its security fixes too and needs a restart. Windows soon installs it again, so KASPAR offers to pause updates for a week. Some updates are permanent and cannot be uninstalled." },
     { id: "driverupdates", app: "No Driver Updates", appDesc: "Windows Update no longer replaces your drivers",
       name: "No driver updates", desc: "Windows Update leaves out drivers, so it does not replace the ones you installed. A policy made for Windows Pro; Windows Home may ignore it.", tag: "Moderate", docs: null, writes: [
       r(HKLM, "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate", "ExcludeWUDriversInQualityUpdate", DW, "1", "deleted") ] },

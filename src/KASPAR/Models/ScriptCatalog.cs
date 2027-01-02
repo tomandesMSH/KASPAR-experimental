@@ -290,6 +290,15 @@ public static class ScriptCatalog
                 },
                 new()
                 {
+                    Id = "updateproblems",
+                    Name = "Update Problems",
+                    Description = "Why updates fail, and uninstalls one that causes trouble",
+                    Tag = ScriptTag.Moderate,
+                    Interactive = true,
+                    Dialog = UpdateProblemsDialog.ShowAsync,
+                },
+                new()
+                {
                     Id = "driverupdates",
                     Name = "No Driver Updates",
                     Description = "Windows Update no longer replaces your drivers",

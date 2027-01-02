@@ -719,6 +719,23 @@ Start-Sleep -Seconds 1
 Click-Button 'Apply'
 Wait-For 'the removed policy in the status line' { Find-Named 'Windows Updates: Windows may move to a newer version again' } | Out-Null
 if ((Get-Item $updatePolicy).GetValueNames() -like 'TargetReleaseVersion*') { throw 'The policy for the other version is still there.' }
+# Which updates this machine has differs, so this looks whether Windows answered, and asks for an uninstall without doing it.
+# The machines of GitHub can have the service turned off, and only it knows the history.
+sc.exe config wuauserv start= demand | Out-Null
+$searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('update problems')
+Click-Button 'Open Update Problems'
+Wait-For 'the monthly updates in the update check' { Find-Named 'Monthly updates' -AlsoOffscreen } 300 | Out-Null
+Save-Screenshot '42-update-problems'
+if (Find-Named 'Could not be checked*' -AlsoOffscreen) { throw 'The update check could not read something.' }
+$uninstall = Find-Named 'Uninstall [0-9KD]*' -AlsoOffscreen | Select-Object -First 1
+if ($uninstall) {
+    $uninstall.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-For 'the question before an uninstall' { Find-Named 'Uninstall this update?' -AlsoOffscreen } | Out-Null
+    Save-Screenshot '43-uninstall-update'
+}
+(Wait-For 'close button of the update check' {
+    Find-Named $(if ($uninstall) { 'Cancel' } else { 'Close' }) | Where-Object { $_.Current.AutomationId -eq 'CloseButton' } | Select-Object -First 1
+}).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 $searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
 Start-Sleep -Seconds 1 # until all cards are back, or the page scrolls to where the next category was before
 
@@ -1250,6 +1267,13 @@ Run-Command '--updates stay' 0 | Out-Null
 if ((Get-Item $updatePolicy).GetValue('TargetReleaseVersion') -ne 1) { throw 'The command line does not keep Windows on its version.' }
 Run-Command '--updates move-on' 0 | Out-Null
 if ((Get-Item $updatePolicy).GetValueNames() -like 'TargetReleaseVersion*') { throw 'The command line still keeps Windows on its version.' }
+# Uninstalling a real update would need a restart, so only one that no PC has.
+$text = Run-Command '--updates check' 0, 1
+foreach ($part in 'Windows Update', 'Updates that failed in the last 90 days', 'Monthly updates') {
+    if ($text -notmatch "(?m)^$part\r?$") { throw "The update check says nothing about: $part" }
+}
+if ($text -match '(?m)^  UNKNOWN ') { throw 'The update check could not read something.' }
+if ((Run-Command '--updates uninstall KB1' 0) -notlike '*KB1: skipped*') { throw 'The command line does not skip an update that is not installed.' }
 # A Windows feature. It is on at the end, for the backup below.
 Run-Command '--features on TelnetClient Telnet' 2 | Out-Null
 if ((Run-Command '--features' 0) -notmatch '(?m)^(On|Off) +TelnetClient +Telnet Client') { throw 'The command line does not list the Telnet client.' }

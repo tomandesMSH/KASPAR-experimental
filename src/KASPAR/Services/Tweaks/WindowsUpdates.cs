@@ -59,6 +59,17 @@ internal static class WindowsUpdates
         }
     }
 
+    /// <summary>Does not shorten a pause that is longer already. Returns when the pause ends.</summary>
+    public static DateTimeOffset PauseAtLeast(IRegistry registry, OriginalValueStore originals, DateTimeOffset now, DateTimeOffset until)
+    {
+        if (PausedUntil(registry, now) is { } paused && paused >= until)
+        {
+            return paused;
+        }
+        Pause(registry, originals, now, until);
+        return until;
+    }
+
     public static void Resume(IRegistry registry, OriginalValueStore originals)
     {
         Resume(registry);
