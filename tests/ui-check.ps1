@@ -473,6 +473,39 @@ Save-Screenshot '41-slow-pc-check'
     Find-Named 'Close' | Where-Object { $_.Current.AutomationId -eq 'CloseButton' } | Select-Object -First 1
 }).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 
+# A program without a window that keeps a file open. It cannot be asked to close, so the button for ending it comes next.
+$usedFolder = Join-Path $env:TEMP 'kaspar-in-use'
+New-Item -ItemType Directory -Force $usedFolder | Out-Null
+'x' | Set-Content "$usedFolder\open.txt"
+function Start-FileUser {
+    $user = Start-Process powershell.exe "-NoProfile -Command `"`$f = [IO.File]::Open('$usedFolder\open.txt', 'Open', 'Read', 'None'); Start-Sleep 600`"" -WindowStyle Hidden -PassThru
+    for ($i = 0; $i -lt 60; $i++) {
+        try { [IO.File]::Open("$usedFolder\open.txt", 'Open', 'Read', 'ReadWrite').Dispose() } catch { return $user }
+        Start-Sleep -Milliseconds 500
+    }
+    throw 'The program for the check does not open its file.'
+}
+$fileUser = Start-FileUser
+$searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('file in use')
+Click-Button 'Open File in Use'
+$pathBox = Wait-For 'the box for the path' {
+    Find-Named 'File, folder or drive' | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' } | Select-Object -First 1
+}
+$pathBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($usedFolder)
+Click-Button 'Check'
+Wait-For 'the file that is in use' { Find-Named 'Uses *open.txt*' -AlsoOffscreen } 60 | Out-Null
+Save-Screenshot '44-file-in-use'
+foreach ($name in 'Close it: powershell.exe', 'End now: powershell.exe') {
+    if ($fileUser.HasExited) { throw 'The program was ended without a question.' }
+    (Wait-For "button '$name'" { Find-Named $name -AlsoOffscreen | Select-Object -First 1 } 60).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+Wait-For 'the end of the program' { Find-Named 'powershell.exe is closed.*' -AlsoOffscreen } 60 | Out-Null
+if (-not $fileUser.WaitForExit(5000)) { throw 'The program that uses the file still runs.' }
+(Wait-For 'close button of File in Use' {
+    Find-Named 'Close' | Where-Object { $_.Current.AutomationId -eq 'CloseButton' } | Select-Object -First 1
+}).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+Wait-For 'the closed program in the status line' { Find-Named 'File in Use: closed powershell.exe*' } | Out-Null
+
 # This machine has internet, and its network blocks pings, which must not look like a problem.
 $searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('connection check')
 Click-Button 'Open Connection Check'
@@ -1119,6 +1152,14 @@ if ($text -notlike '*The internet works*') { throw 'The connection check does no
 foreach ($part in 'Network', 'Router', 'Internet', 'Websites') {
     if ($text -notmatch "(?m)^$part\r?$") { throw "The connection check says nothing about: $part" }
 }
+# Something of Windows can look at the folder too, so only the program of this check has to be gone.
+$fileUser = Start-FileUser
+if ((Run-Command "--in-use `"$usedFolder`"" 1) -notlike '*(powershell.exe): Uses open.txt*') { throw 'The command line does not name the program that uses a file.' }
+if ($fileUser.HasExited) { throw 'Looking who uses a file ended the program.' }
+Run-Command "--in-use `"$usedFolder`" --end" 0, 1 | Out-Null
+if (-not $fileUser.WaitForExit(5000)) { throw 'The command line does not end the program that uses a file.' }
+Remove-Item $usedFolder -Recurse
+Run-Command "--in-use `"$usedFolder`"" 2 | Out-Null
 $commandProfile = Join-Path $env:TEMP 'kaspar-command.json'
 '{"format":"kaspar-profile","version":1,"tweaks":["detailedsd"]}' | Set-Content $commandProfile
 Run-Command "--apply `"$commandProfile`"" 0 | Out-Null
