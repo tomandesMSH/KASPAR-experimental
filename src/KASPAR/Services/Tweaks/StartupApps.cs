@@ -88,6 +88,18 @@ internal static class StartupApps
             : list().Where(a => originals.Find(SavedId(a))?.Number is { } before && before != (a.Enabled ? 1 : 0)).ToList();
     }
 
+    /// <summary>
+    /// What to recognize a program by after Windows was installed again. Not where it is registered, because the next
+    /// installation may be for all accounts instead of one, and a task without the id of the user, which is a new one then.
+    /// </summary>
+    internal static string LastingId(StartupApp app) => app switch
+    {
+        { TaskPath: { } task } => $"Scheduled task: {task[..(task.LastIndexOf('\\') + 1)]}{app.Name}",
+        { PackagePublisher: not null } => $"Store app: {app.Command}",
+        _ when app.ApprovalKey.EndsWith(@"\StartupFolder", StringComparison.Ordinal) => $"Startup folder: {app.ApprovalName}",
+        _ => $"Program: {app.ApprovalName}",
+    };
+
     /// <summary>Writes 12 bytes: the state, and for a program that is off also the time it was turned off.</summary>
     internal static void SetEnabled(IRegistry registry, StartupApp app, bool enabled)
     {

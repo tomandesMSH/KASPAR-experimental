@@ -333,6 +333,116 @@ public sealed class PcBackupTests : IDisposable
         Assert.Contains("Turns on .NET Framework 3.5. ", Assert.Single(PcBackup.ToRestore(_dir)).Description);
     }
 
+    private static FakeRegistry WithDrive(string letter, string path, object user, string provider = "Microsoft Windows Network")
+    {
+        var registry = new FakeRegistry();
+        registry.Values[(RegistryHive.CurrentUser, $@"Network\{letter}", "RemotePath")] = path;
+        registry.Values[(RegistryHive.CurrentUser, $@"Network\{letter}", "UserName")] = user;
+        registry.Values[(RegistryHive.CurrentUser, $@"Network\{letter}", "ProviderName")] = provider;
+        return registry;
+    }
+
+    [Fact]
+    public void Network_drives_are_saved_and_added_again()
+    {
+        var old = WithDrive("z", @"\\nas\My files\sub", @"NAS\anna");
+        old.Values[(RegistryHive.CurrentUser, @"Network\M", "RemotePath")] = @"\\192.168.1.5\music$";
+        old.Values[(RegistryHive.CurrentUser, @"Network\M", "UserName")] = 0;
+        Assert.Equal("2 network drive(s) saved", PcBackup.SaveNetworkDrives(_dir, old).Message);
+        var part = Assert.Single(PcBackup.ToRestore(_dir));
+        Assert.True(part.Suggested);
+        // Shown before anything is added, so a path nobody knows can be noticed.
+        Assert.Contains(@"M: (\\192.168.1.5\music$), Z: (\\nas\My files\sub)", part.Description);
+
+        var registry = new FakeRegistry();
+        Assert.StartsWith("2 network drive(s) added. Sign out", PcBackup.RestoreNetworkDrives(_dir, registry, [@"C:\"]).Message);
+        Assert.Equal([new("M:", @"\\192.168.1.5\music$", ""), new("Z:", @"\\nas\My files\sub", @"NAS\anna")], NetworkDrives.Read(registry).Drives);
+        Assert.Equal(0x20000, registry.Values[(RegistryHive.CurrentUser, @"Network\Z", "ProviderType")]);
+
+        // A second time there is nothing left to do.
+        Assert.Equal("0 network drive(s) added, 2 already there", PcBackup.RestoreNetworkDrives(_dir, registry, [@"C:\", @"Z:\"]).Message);
+    }
+
+    [Fact]
+    public void A_letter_that_is_taken_is_named_and_left_alone()
+    {
+        PcBackup.SaveNetworkDrives(_dir, WithDrive("D", @"\\nas\files", ""));
+        foreach (var (registry, used) in new[] { (new FakeRegistry(), @"D:\"), (WithDrive("D", @"\\other\files", ""), @"C:\") })
+        {
+            var before = registry.Values.Count;
+            var error = Assert.Throws<InvalidOperationException>(() => PcBackup.RestoreNetworkDrives(_dir, registry, [used]));
+            Assert.Equal(@"could not add \\nas\files, because D: is another drive now; 0 network drive(s) added", error.Message);
+            Assert.Equal(before, registry.Values.Count);
+        }
+    }
+
+    [Fact]
+    public void A_drive_of_another_kind_is_not_saved_but_named()
+    {
+        var outcome = PcBackup.SaveNetworkDrives(_dir, WithDrive("W", @"\\example.com@SSL\DavWWWRoot", "", "Web Client Network"));
+        Assert.Equal("0 network drive(s) saved, without W:, which KASPAR cannot add again", outcome.Message);
+        Assert.Empty(Directory.GetFiles(_dir));
+    }
+
+    [Theory]
+    [InlineData("Z:\tC:\\Windows")]
+    [InlineData("Z:\t\\\\server")]
+    [InlineData("ZZ:\t\\\\server\\share")]
+    [InlineData("..\t\\\\server\\share")]
+    [InlineData("\\\\server\\share")]
+    public void A_line_that_is_no_network_drive_is_left_out(string line)
+    {
+        File.WriteAllText(Path.Combine(_dir, "Network drives.txt"), line);
+        Assert.Empty(PcBackup.ToRestore(_dir));
+    }
+
+    private static StartupApp Startup(string name, bool enabled, RegistryHive hive = RegistryHive.CurrentUser, string key = "Run") =>
+        new(name, $"{name}.exe", enabled, hive, $@"Approved\{key}", name);
+
+    private static StartupApp StartupTask(string path, bool enabled) =>
+        new(StartupTasks.DisplayName(path), "a.exe", enabled, RegistryHive.LocalMachine, "", "") { TaskPath = path };
+
+    [Fact]
+    public void Startup_apps_that_were_off_are_turned_off_again()
+    {
+        var saved = PcBackup.SaveStartupApps(_dir,
+        [
+            Startup("Chat", false), Startup("Steam", true), Startup("Gone", false), Startup("Link.lnk", false, key: "StartupFolder"),
+            Startup("Both", false), Startup("Both", true, RegistryHive.LocalMachine),
+            StartupTask(@"\Cloud\Report-S-1-5-21-1-2-3-1001", false),
+        ]);
+        Assert.Equal("4 startup app(s) that are off saved", saved.Message);
+        Assert.Equal(["Startup apps"], PcBackup.ToRestore(_dir).Where(p => p.Suggested).Select(p => p.Name));
+
+        // On the new Windows the user has another id, and one program is installed for all accounts now.
+        List<string> off = [];
+        var outcome = PcBackup.RestoreStartupApps(_dir,
+        [
+            Startup("chat", true, RegistryHive.LocalMachine, "Run32"), Startup("Steam", true), Startup("Both", true),
+            Startup("Link.lnk", false, key: "StartupFolder"), Startup("Report", true),
+            StartupTask(@"\Cloud\Report-S-1-5-21-7-8-9-1002", true),
+        ], app => off.Add(app.TaskPath ?? app.Name));
+
+        Assert.Equal(["chat", @"\Cloud\Report-S-1-5-21-7-8-9-1002"], off);
+        Assert.StartsWith("2 startup app(s) turned off, 1 already off, 1 not on this PC. ", outcome.Message);
+    }
+
+    [Fact]
+    public void A_startup_app_that_cannot_be_turned_off_does_not_stop_the_others()
+    {
+        PcBackup.SaveStartupApps(_dir, [Startup("a", false), Startup("b", false)]);
+        var error = Assert.Throws<InvalidOperationException>(() => PcBackup.RestoreStartupApps(_dir, [Startup("a", true), Startup("b", true)],
+            app => { if (app.Name == "a") throw new InvalidOperationException("no luck"); }));
+        Assert.Equal("could not turn off a: no luck; 1 startup app(s) turned off", error.Message);
+    }
+
+    [Fact]
+    public void Without_a_startup_app_that_is_off_there_is_no_file()
+    {
+        PcBackup.SaveStartupApps(_dir, [Startup("a", true)]);
+        Assert.Empty(Directory.GetFiles(_dir));
+    }
+
     [Fact]
     public void Passwords_are_only_saved_when_asked_for()
     {
