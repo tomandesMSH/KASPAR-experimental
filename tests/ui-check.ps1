@@ -486,7 +486,7 @@ function Start-FileUser {
     throw 'The program for the check does not open its file.'
 }
 $fileUser = Start-FileUser
-$searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('file in use')
+$searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('program keeps')
 Click-Button 'Open File in Use'
 $pathBox = Wait-For 'the box for the path' {
     Find-Named 'File, folder or drive' | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' } | Select-Object -First 1
