@@ -242,7 +242,7 @@ internal static class ConnectionCheck
         {
             WebAnswer.Works => new("Secure websites", SecurityLevel.Good, "Open"),
             WebAnswer.NotSecure => new("Secure websites", SecurityLevel.Problem, "The certificate is not trusted"),
-            _ => new("Secure websites", works ? SecurityLevel.Note : SecurityLevel.Problem, "www.microsoft.com does not open"),
+            _ => new("Secure websites", works ? SecurityLevel.Note : SecurityLevel.Problem, "www.microsoft.com and login.microsoftonline.com do not open"),
         });
         // Only a few old websites still need it, so it does not matter if secure ones open.
         found.Add(facts.Plain.Answer switch
@@ -272,11 +272,13 @@ internal static class ConnectionCheck
     };
 
     /// <summary>For a helper. The addresses in it are the ones of the own network.</summary>
-    internal static string ToText(ConnectionReport report, DateTime now)
+    internal static string ToText(ConnectionReport report, DateTime now) => ToText("Connection Check", report.Summary, report.Parts, now);
+
+    internal static string ToText(string tool, string summary, IReadOnlyList<SecurityPart> parts, DateTime now)
     {
         var text = new StringBuilder();
-        text.AppendLine(CultureInfo.InvariantCulture, $"Connection Check of KASPAR, {now:yyyy-MM-dd HH:mm}").AppendLine(report.Summary);
-        foreach (var part in report.Parts)
+        text.AppendLine(CultureInfo.InvariantCulture, $"{tool} of KASPAR, {now:yyyy-MM-dd HH:mm}").AppendLine(summary);
+        foreach (var part in parts)
         {
             text.AppendLine().AppendLine(part.Title);
             foreach (var finding in part.Findings)

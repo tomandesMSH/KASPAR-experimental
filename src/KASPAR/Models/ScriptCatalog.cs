@@ -585,6 +585,15 @@ public static class ScriptCatalog
             {
                 new()
                 {
+                    Id = "slowpc",
+                    Name = "Slow PC Check",
+                    Description = "Finds out what makes the PC slow right now",
+                    Tag = ScriptTag.Safe,
+                    Dialog = SlowPcDialog.ShowAsync,
+                    Interactive = true,
+                },
+                new()
+                {
                     Id = "powerplan",
                     Name = "Power Plan Manager",
                     Description = "Switch to high-performance or battery saver anytime",
@@ -788,7 +797,7 @@ public static class ScriptCatalog
                 {
                     Id = "fixproblems",
                     Name = "Fix Problems",
-                    Description = "Repairs printing, Windows Update, the network and more",
+                    Description = "Repairs sound, search, printing, Windows Update and more",
                     Tag = ScriptTag.Moderate,
                     Dialog = FixProblemsDialog.ShowAsync,
                     Interactive = true,

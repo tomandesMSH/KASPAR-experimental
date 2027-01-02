@@ -32,20 +32,28 @@ internal static class DiskCleanup
     };
 
     /// <summary>The areas for the user whose settings KASPAR changes; see <see cref="SignedInUser"/>.</summary>
-    public static IReadOnlyList<CleanupArea> Areas() =>
-        Areas(SignedInUser.Other?.Sid is { } sid ? (sid, SignedInUser.ProfileFolder(sid) ?? "") : null);
+    public static IReadOnlyList<CleanupArea> Areas() => Areas(OtherUser);
+
+    private static (string Sid, string Profile)? OtherUser =>
+        SignedInUser.Other?.Sid is { } sid ? (sid, SignedInUser.ProfileFolder(sid) ?? "") : null;
+
+    /// <summary>A folder in AppData\Local of the user whose settings KASPAR changes.</summary>
+    internal static CleanupFolder Local(params string[] path) => Local(OtherUser, path);
+
+    private static CleanupFolder Local((string Sid, string Profile)? other, string[] path) =>
+        Personal(other, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Local", path);
+
+    private static CleanupFolder Personal((string Sid, string Profile)? other, string mine, string name, string[] path) => other is { } user
+        ? new(user.Profile, Path.Combine(["AppData", name, .. path]))
+        : new(Path.Combine([mine, .. path]));
 
     /// <param name="other">The user whose personal files are meant; null for the account KASPAR runs as.</param>
     internal static IReadOnlyList<CleanupArea> Areas((string Sid, string Profile)? other)
     {
         // Not Path.GetTempPath(): the TEMP variable may point to a folder that also holds the user's own files.
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var localLow = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow");
-        CleanupFolder Local(params string[] path) => Personal(local, "Local", path);
-        CleanupFolder LocalLow(params string[] path) => Personal(localLow, "LocalLow", path);
-        CleanupFolder Personal(string mine, string name, string[] path) => other is { } user
-            ? new(user.Profile, Path.Combine(["AppData", name, .. path]))
-            : new(Path.Combine([mine, .. path]));
+        CleanupFolder Local(params string[] path) => DiskCleanup.Local(other, path);
+        CleanupFolder LocalLow(params string[] path) => Personal(other, localLow, "LocalLow", path);
 
         var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
@@ -148,7 +156,9 @@ internal static class DiskCleanup
     }
 
     /// <summary>Deletes the old files and then the old folders that are empty. The given folders themselves stay.</summary>
-    internal static CleanupResult Clean(IEnumerable<CleanupFolder> folders, DateTime olderThanUtc, bool keepSubfolders = false)
+    /// <param name="only">Decides by its name which file is deleted; null for all of them.</param>
+    internal static CleanupResult Clean(
+        IEnumerable<CleanupFolder> folders, DateTime olderThanUtc, bool keepSubfolders = false, Func<string, bool>? only = null)
     {
         long bytes = 0;
         var skipped = 0;
@@ -163,7 +173,7 @@ internal static class DiskCleanup
             var subfolders = keepSubfolders ? [] : new DirectoryInfo(folder.Path).EnumerateDirectories("*", WithoutLinks)
                 .Where(d => IsOld(d, olderThanUtc)).Select(d => d.FullName).ToList();
 
-            foreach (var file in OldFiles(folder.Path, olderThanUtc))
+            foreach (var file in OldFiles(folder.Path, olderThanUtc).Where(f => only?.Invoke(f.Name) != false))
             {
                 var size = Size(file);
                 if (SafeDelete.TryDelete(file.FullName, realPath))

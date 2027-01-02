@@ -251,6 +251,30 @@ public class ConnectionCheckTests
     }
 
     [Fact]
+    public async Task A_website_that_is_silent_once_still_works()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var site = new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/");
+            var asked = ConnectionFacts.AskTwiceAsync(site, site, "hello", useProxy: false, TimeSpan.FromSeconds(10));
+            (await listener.AcceptTcpClientAsync()).Dispose();
+            using (var second = await listener.AcceptTcpClientAsync())
+            {
+                var stream = second.GetStream();
+                Assert.True(await stream.ReadAsync(new byte[4096]) > 0);
+                await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"));
+                Assert.Equal(WebAnswer.Works, (await asked).Answer);
+            }
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
     public async Task A_closed_port_is_neither_a_website_nor_reached()
     {
         var port = FreePort();
@@ -279,9 +303,10 @@ public class ConnectionCheckTests
     public void The_connection_of_this_PC_works()
     {
         var report = ConnectionCheck.Read();
-        Assert.True(report.Summary.StartsWith("The internet works", StringComparison.Ordinal), ConnectionCheck.ToText(report, DateTime.Now));
-        Assert.Equal(SecurityLevel.Good, Find(report, "Secure websites").Level);
-        Assert.Equal(SecurityLevel.Good, Find(report, "Test page of Windows").Level);
+        var text = ConnectionCheck.ToText(report, DateTime.Now);
+        Assert.True(report.Summary.StartsWith("The internet works", StringComparison.Ordinal), text);
+        Assert.True(Find(report, "Secure websites").Level == SecurityLevel.Good, text);
+        Assert.True(Find(report, "Test page of Windows").Level == SecurityLevel.Good, text);
         Assert.Contains(report.Parts, p => p.Title == "Router");
     }
 

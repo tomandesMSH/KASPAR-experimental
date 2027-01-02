@@ -461,6 +461,18 @@ Save-Screenshot '35-crash-history'
     Find-Named 'Close' | Where-Object { $_.Current.AutomationId -eq 'CloseButton' } | Select-Object -First 1
 }).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 
+# What slows this machine down differs each time, so this only looks whether everything was measured.
+$searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('slow pc check')
+Click-Button 'Open Slow PC Check'
+Wait-For 'the load in the slow PC check' { Find-Named '*All programs together' -AlsoOffscreen } 120 | Out-Null
+foreach ($name in '*In use', '*Work', '*Free space', 'Running for*') {
+    Wait-For "$name in the slow PC check" { Find-Named $name -AlsoOffscreen } | Out-Null
+}
+Save-Screenshot '41-slow-pc-check'
+(Wait-For 'close button of the slow PC check' {
+    Find-Named 'Close' | Where-Object { $_.Current.AutomationId -eq 'CloseButton' } | Select-Object -First 1
+}).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
 # This machine has internet, and its network blocks pings, which must not look like a problem.
 $searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('connection check')
 Click-Button 'Open Connection Check'
@@ -1075,6 +1087,16 @@ foreach ($part in 'Drives', 'Free space', 'Encryption', 'Devices', 'Crashes of t
 if ($text -notmatch '(?m)^  (OK|Note|PROBLEM) +C: .+ free of ') { throw 'The health check does not show the free space.' }
 if ($text -match '(?m)^  UNKNOWN ') { throw 'The health check could not check something.' }
 Run-Command '--health' ([int] ($text -match '(?m)^  PROBLEM ')) | Out-Null
+# A program that keeps one core busy must be in the list.
+$busy = Start-Process powershell.exe '-NoProfile -Command while ($true) { }' -WindowStyle Hidden -PassThru
+Start-Sleep 3
+$text = Run-Command '--slow' 0, 1
+$busy.Kill()
+if ($text -notmatch '(?m)^  (OK|Note) +.*powershell\.exe.*: \d+ %') { throw 'The slow PC check does not show the busy program.' }
+foreach ($part in 'Processor', 'Memory', 'Drive C:', 'Windows') {
+    if ($text -notmatch "(?m)^$part\r?$") { throw "The slow PC check says nothing about: $part" }
+}
+if ($text -match '(?m)^  UNKNOWN ') { throw 'The slow PC check could not measure something.' }
 $text = Run-Command '--connection' 0
 if ($text -notlike '*The internet works*') { throw 'The connection check does not say that the internet works.' }
 foreach ($part in 'Network', 'Router', 'Internet', 'Websites') {
@@ -1194,6 +1216,11 @@ if (-not (Test-Path $printJob)) { throw 'The command line repaired something des
 if ((Run-Command '--fix printer' 0) -notlike '*repaired Printer does not print*') { throw 'The command line does not say what it repaired.' }
 if (Test-Path $printJob) { throw 'The command line did not empty the print queue.' }
 Set-Service Spooler -StartupType $startBefore
+# The taskbar has to come back after a repair that closes Explorer.
+if ((Run-Command '--fix icons folder-views' 0) -notlike '*repaired Icons or previews are wrong*') { throw 'The command line does not say that it repaired the icons.' }
+# Not with Wait-For, because the window of KASPAR is closed here.
+for ($i = 0; $i -lt 20 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { throw 'The taskbar did not come back after the repair.' }
 # --update-programs is not run, because it would update everything on this machine. Only wrong use, which starts nothing.
 Run-Command '--update-programs jq' 2 | Out-Null
 # The test app once more, this time uninstalled from the command line. All other apps have to stay.

@@ -88,4 +88,11 @@ internal sealed class SystemRegistry(string? userKey = null) : SystemRegistryRea
         using var baseKey = Open(hive, writable: true);
         baseKey.DeleteSubKey(path, throwOnMissingSubKey: false);
     }
+
+    /// <summary>Also deletes everything below the key. Does nothing when it does not exist.</summary>
+    public void DeleteTree(RegistryHive hive, string path)
+    {
+        using var baseKey = Open(hive, writable: true);
+        baseKey.DeleteSubKeyTree(path, throwOnMissingSubKey: false);
+    }
 }
