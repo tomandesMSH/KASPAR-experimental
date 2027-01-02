@@ -29,6 +29,7 @@ public sealed class CommandLineTests : IDisposable
     private Func<OptionalFeature, bool, Action<int>, bool> _setFeature = (_, _, _) => false;
     private Func<IReadOnlyList<StartupApp>> _findStartupApps = () => [];
     private Action<StartupApp, bool> _setStartupApp = (_, _) => { };
+    private Func<ConnectionReport> _connection = () => new("The internet works.", ConnectionHelp.None, []);
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
@@ -57,7 +58,8 @@ public sealed class CommandLineTests : IDisposable
         () => _areas, () => _findUpdates(), u => _update(u), () => _health, _repairs,
         () => _findApps(), (app, everyone) => _uninstall(app, everyone),
         () => _findFeatures(), (feature, on, percent) => _setFeature(feature, on, percent),
-        () => _findStartupApps(), (app, on) => _setStartupApp(app, on)).Execute(args);
+        () => _findStartupApps(), (app, on) => _setStartupApp(app, on),
+        () => _connection()).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -587,6 +589,26 @@ public sealed class CommandLineTests : IDisposable
         Assert.Empty(History.Entries);
     }
 
+    [Theory]
+    [InlineData((int)SecurityLevel.Note, CommandLine.Done, "  Note     Wi-Fi: weak")]
+    [InlineData((int)SecurityLevel.Problem, CommandLine.SomeFailed, "  PROBLEM  Wi-Fi: weak")]
+    public void Connection_says_what_is_wrong_and_shows_problems_in_the_exit_code(int level, int expected, string line)
+    {
+        _obstacle = "KASPAR is open.";
+        _connection = () => new("Move closer to the router.", ConnectionHelp.None, [new("Network", [new("Wi-Fi", (SecurityLevel)level, "weak")])]);
+        Assert.Equal(expected, Run("--connection"));
+        Assert.Contains(line, _output.ToString());
+        Assert.Contains("Move closer to the router.", _output.ToString());
+    }
+
+    [Fact]
+    public void A_connection_that_cannot_be_checked_is_not_reported_as_fine()
+    {
+        _connection = () => throw new System.Net.NetworkInformation.NetworkInformationException(5);
+        Assert.Equal(CommandLine.NotStarted, Run("--connection"));
+        Assert.Contains("could not be checked", _output.ToString());
+    }
+
     [Fact]
     public void Health_shows_the_letter_of_a_drive_with_one_colon()
     {
@@ -939,6 +961,7 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("--list", "x")]
     [InlineData("--check", "x")]
     [InlineData("--health", "x")]
+    [InlineData("--connection", "x")]
     [InlineData("--fix")]
     [InlineData("--clean", "x")]
     [InlineData("--clean", "--all", "x")]

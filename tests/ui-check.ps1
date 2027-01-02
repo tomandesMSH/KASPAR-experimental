@@ -461,6 +461,16 @@ Save-Screenshot '35-crash-history'
     Find-Named 'Close' | Where-Object { $_.Current.AutomationId -eq 'CloseButton' } | Select-Object -First 1
 }).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 
+# This machine has internet, and its network blocks pings, which must not look like a problem.
+$searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('connection check')
+Click-Button 'Open Connection Check'
+Wait-For 'the result of the connection check' { Find-Named 'The internet works*' -AlsoOffscreen } 120 | Out-Null
+Wait-For 'the websites in the connection check' { Find-Named 'Secure websites' -AlsoOffscreen } | Out-Null
+Save-Screenshot '40-connection-check'
+(Wait-For 'close button of the connection check' {
+    Find-Named 'Close' | Where-Object { $_.Current.AutomationId -eq 'CloseButton' } | Select-Object -First 1
+}).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
 # A device that is turned off and that this machine does not need. The tool turns it on again.
 $device = Get-PnpDevice -InstanceId 'ROOT\COMPOSITEBUS\0000' -ErrorAction SilentlyContinue
 if ($device) { pnputil.exe /disable-device $device.InstanceId | Out-Host }
@@ -1065,6 +1075,11 @@ foreach ($part in 'Drives', 'Free space', 'Encryption', 'Devices', 'Crashes of t
 if ($text -notmatch '(?m)^  (OK|Note|PROBLEM) +C: .+ free of ') { throw 'The health check does not show the free space.' }
 if ($text -match '(?m)^  UNKNOWN ') { throw 'The health check could not check something.' }
 Run-Command '--health' ([int] ($text -match '(?m)^  PROBLEM ')) | Out-Null
+$text = Run-Command '--connection' 0
+if ($text -notlike '*The internet works*') { throw 'The connection check does not say that the internet works.' }
+foreach ($part in 'Network', 'Router', 'Internet', 'Websites') {
+    if ($text -notmatch "(?m)^$part\r?$") { throw "The connection check says nothing about: $part" }
+}
 $commandProfile = Join-Path $env:TEMP 'kaspar-command.json'
 '{"format":"kaspar-profile","version":1,"tweaks":["detailedsd"]}' | Set-Content $commandProfile
 Run-Command "--apply `"$commandProfile`"" 0 | Out-Null

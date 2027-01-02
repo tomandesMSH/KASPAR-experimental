@@ -777,6 +777,15 @@ public static class ScriptCatalog
                 },
                 new()
                 {
+                    Id = "connection",
+                    Name = "Connection Check",
+                    Description = "Finds out why the internet is slow or does not work",
+                    Tag = ScriptTag.Safe,
+                    Dialog = ConnectionCheckDialog.ShowAsync,
+                    Interactive = true,
+                },
+                new()
+                {
                     Id = "fixproblems",
                     Name = "Fix Problems",
                     Description = "Repairs printing, Windows Update, the network and more",

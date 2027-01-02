@@ -54,6 +54,7 @@ To look after a PC, for example from a script:
 
 ```
 start /wait KASPAR.exe --health
+start /wait KASPAR.exe --connection
 start /wait KASPAR.exe --fix printer network
 start /wait KASPAR.exe --clean
 start /wait KASPAR.exe --update-programs
@@ -63,7 +64,11 @@ start /wait KASPAR.exe --startup off "Microsoft Teams"
 start /wait KASPAR.exe --updates pause 14
 ```
 
-`--health` shows the condition of the drives and the battery, the free space, whether the drives are encrypted, the devices that have no driver or an error, and the crashes of the last 30 days. It changes nothing and never shows a recovery key. `--fix` runs repairs of Fix Problems: `taskbar`, `printer`, `network`, `windows-update`, `clock` and `system-files`, one or more of them.
+`--health` shows the condition of the drives and the battery, the free space, whether the drives are encrypted, the devices that have no driver or an error, and the crashes of the last 30 days. It changes nothing and never shows a recovery key.
+
+`--connection` finds out why the internet is slow or does not work. It looks at the adapter, the router, the internet behind it, the DNS servers, a proxy and the clock, and says which one is the reason and what helps. For that it pings the router and public servers of Cloudflare and Quad9, tries to reach one of Google too, asks the DNS servers of the PC for example.com and opens two addresses of Microsoft. It changes nothing.
+
+`--fix` runs repairs of Fix Problems: `taskbar`, `printer`, `network`, `windows-update`, `clock` and `system-files`, one or more of them.
 
 `--clean` deletes what Free Up Space ticks from the start: old temporary files and old update downloads. With `--all` at the end it also deletes the browser and graphics caches, the crash reports and everything in the Recycle Bin. `--update-programs` updates the programs that have a newer version in winget, the package manager of Windows. An open program may be closed for that, so save your work first. With `--all` it includes the ones that usually update themselves.
 
@@ -75,7 +80,7 @@ start /wait KASPAR.exe --updates pause 14
 
 `--updates` shows whether Windows Update is paused. `--updates pause 14` pauses it for 14 days, security fixes too, and `--updates resume` ends that. `--updates stay` keeps Windows on the installed version, such as 24H2, and `--updates move-on` lets it move to newer ones again.
 
-`--revert` turns the same tweaks off again and puts back those settings if KASPAR changed them, `--reapply` turns on again what Windows turned off, for example in an update, and turns off again the services and telemetry tasks that it turned on, `--revert-all` turns off everything that was turned on with KASPAR and puts back the services, telemetry tasks, DNS servers, region, update pause, Windows version lock, power plan, wake settings, Windows features, startup apps, app permissions and right-click menu items changed with its tools, for example before you uninstall it, `--export` saves a profile, `--check` shows what Security Check finds without changing anything, `--list` shows all tweaks with their state and `--help` lists the presets, which work in place of a file. The exit code is 0 when everything worked, 1 when a tweak failed or was left as it is, and 2 when nothing was started. For `--check` and `--health`, 1 means that there is a problem or that something could not be checked. Without administrator rights that can be the list of files that are not checked for viruses, or the encryption of the drives. For `--fix`, `--clean`, `--update-programs`, `--uninstall-apps`, `--features`, `--startup` and `--updates`, 1 means that a part failed, and files in use do not count.
+`--revert` turns the same tweaks off again and puts back those settings if KASPAR changed them, `--reapply` turns on again what Windows turned off, for example in an update, and turns off again the services and telemetry tasks that it turned on, `--revert-all` turns off everything that was turned on with KASPAR and puts back the services, telemetry tasks, DNS servers, region, update pause, Windows version lock, power plan, wake settings, Windows features, startup apps, app permissions and right-click menu items changed with its tools, for example before you uninstall it, `--export` saves a profile, `--check` shows what Security Check finds without changing anything, `--list` shows all tweaks with their state and `--help` lists the presets, which work in place of a file. The exit code is 0 when everything worked, 1 when a tweak failed or was left as it is, and 2 when nothing was started. For `--check`, `--health` and `--connection`, 1 means that there is a problem or that something could not be checked. Without administrator rights that can be the list of files that are not checked for viruses, or the encryption of the drives. For `--fix`, `--clean`, `--update-programs`, `--uninstall-apps`, `--features`, `--startup` and `--updates`, 1 means that a part failed, and files in use do not count.
 
 ### After a Windows update
 

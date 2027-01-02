@@ -8,7 +8,7 @@ namespace KASPAR.Services;
 
 /// <summary>
 /// Turns the tweaks of a profile on or off, makes and restores backups, checks the security and the condition,
-/// repairs common problems, deletes leftover files, updates programs, uninstalls apps, turns Windows features and
+/// looks why the internet does not work, repairs common problems, deletes leftover files, updates programs, uninstalls apps, turns Windows features and
 /// startup apps on or off and pauses Windows Update without a window,
 /// for scripts that set up or look after a PC.
 /// A profile holds known ids only, so this can do nothing the window could not do.
@@ -23,7 +23,8 @@ internal sealed class CommandLine(
     Func<IReadOnlyList<SecurityPart>> checkHealth, IReadOnlyList<Repair> repairs,
     Func<IReadOnlyList<AppPackage>> findApps, Action<AppPackage, bool> uninstall,
     Func<IReadOnlyList<FeatureState>> findFeatures, Func<OptionalFeature, bool, Action<int>, bool> setFeature,
-    Func<IReadOnlyList<StartupApp>> findStartupApps, Action<StartupApp, bool> setStartupApp)
+    Func<IReadOnlyList<StartupApp>> findStartupApps, Action<StartupApp, bool> setStartupApp,
+    Func<ConnectionReport> checkConnection)
 {
     /// <summary>Exit codes. A tweak that this PC does not have is no failure, so one profile fits different PCs.</summary>
     public const int Done = 0, SomeFailed = 1, NotStarted = 2;
@@ -52,6 +53,9 @@ internal sealed class CommandLine(
                                          encryption, devices without a driver or with an error and recent
                                          crashes, and changes nothing. The exit code is 1 if there is a problem
                                          or something could not be checked
+        KASPAR.exe --connection          Shows where the way to the internet ends or loses data: at the adapter,
+                                         the router, the provider, the DNS servers or a proxy, and changes
+                                         nothing. The exit code is 1 if there is a problem
         KASPAR.exe --fix <problem> ...   Runs repairs of Fix Problems one after another. Without a problem it
                                          lists the ones it knows
         KASPAR.exe --clean               Deletes what Free Up Space ticks from the start: temporary files and old
@@ -95,7 +99,7 @@ internal sealed class CommandLine(
     private static readonly string[] Commands =
     [
         "--apply", "--revert", "--revert-all", "--reapply", "--export", "--backup", "--restore", "--check",
-        "--health", "--fix", "--clean", "--update-programs", "--uninstall-apps", "--features", "--startup",
+        "--health", "--connection", "--fix", "--clean", "--update-programs", "--uninstall-apps", "--features", "--startup",
         "--updates", "--list", "--help",
     ];
 
@@ -128,7 +132,8 @@ internal sealed class CommandLine(
             DiskCleanup.Areas, Winget.FindUpdates, Winget.Update, PcHealth.Read, Repairs.All,
             () => OfThisUser(() => AppPackages.ListAsync().GetAwaiter().GetResult()),
             (app, everyone) => (everyone ? AppPackages.RemoveForEveryoneAsync(app) : AppPackages.RemoveAsync(app)).GetAwaiter().GetResult(),
-            OptionalFeatures.List, OptionalFeatures.Set, () => OfThisUser(StartupApps.List), StartupApps.SetEnabled).Execute(args);
+            OptionalFeatures.List, OptionalFeatures.Set, () => OfThisUser(StartupApps.List), StartupApps.SetEnabled,
+            ConnectionCheck.Read).Execute(args);
     }
 
     /// <summary>Listing does not ask for an obstacle first, and the apps of another account would be misleading.</summary>
@@ -152,6 +157,8 @@ internal sealed class CommandLine(
                     return Check();
                 case ("--health", 1):
                     return Health();
+                case ("--connection", 1):
+                    return Connection();
                 case ("--fix", _):
                     return Fix(args.Skip(1).ToList());
                 case ("--reapply", 1):
@@ -256,6 +263,23 @@ internal sealed class CommandLine(
     {
         output.WriteLine("Asking the drives, the devices and the event log. This can take a minute...");
         return CountProblems(Show(checkHealth()), "A drive can also fail without a warning, so keep a backup of your files.");
+    }
+
+    /// <summary>Only reads, like <see cref="Check"/>.</summary>
+    private int Connection()
+    {
+        output.WriteLine("Asking the router, public servers and two websites of Microsoft. This can take half a minute...");
+        ConnectionReport report;
+        try
+        {
+            report = checkConnection();
+        }
+        catch (Exception ex)
+        {
+            output.WriteLine($"The connection could not be checked: {ex.Message}");
+            return NotStarted;
+        }
+        return CountProblems(Show(report.Parts), OnOneLine(report.Summary));
     }
 
     private List<SecurityFinding> Show(IReadOnlyList<SecurityPart> parts)
