@@ -7,7 +7,9 @@ namespace KASPAR.Services.Tweaks;
 
 /// <summary>A process at one moment. The times and the bytes count from its start.</summary>
 /// <param name="Created">Together with the id this is unique, because Windows uses ids again.</param>
-internal sealed record ProcessSample(int Id, long Created, string Name, TimeSpan Processor, long Memory, long Transferred);
+/// <param name="Parent">The id of the one that started it, which may have ended already.</param>
+internal sealed record ProcessSample(
+    int Id, long Created, string Name, TimeSpan Processor, long Memory, long Transferred, int Session = 0, int Parent = 0);
 
 /// <summary>What all processes with the same name used together while KASPAR measured.</summary>
 /// <param name="Processor">In percent of the whole processor, with all its cores.</param>
@@ -160,7 +162,7 @@ internal sealed record SlowPcFacts
     /// All processes at once. The Process class would have to open each one for this, which Windows refuses for
     /// virus scanners and parts of its own.
     /// </summary>
-    private static List<ProcessSample> Processes()
+    internal static List<ProcessSample> Processes()
     {
         const int processInformation = 5, tooSmall = unchecked((int)0xC0000004);
         var size = 1024 * 1024;
@@ -197,7 +199,7 @@ internal sealed record SlowPcFacts
             var name = process.NameBuffer == 0 ? "" : Marshal.PtrToStringUni(process.NameBuffer, process.NameLength / 2);
             found.Add(new((int)process.Id, process.Created, name.Length > 0 ? name : "System",
                 TimeSpan.FromTicks(process.UserTime + process.KernelTime), process.PrivateWorkingSet,
-                process.ReadBytes + process.WrittenBytes));
+                process.ReadBytes + process.WrittenBytes, (int)process.Session, (int)process.ParentId));
             if (process.NextOffset == 0)
             {
                 return found;
@@ -207,7 +209,7 @@ internal sealed record SlowPcFacts
     }
 
     /// <summary>For example "Google Chrome" for chrome.exe.</summary>
-    private static string? TitleOf(int id)
+    internal static string? TitleOf(int id)
     {
         const uint limitedInformation = 0x1000;
         var process = OpenProcess(limitedInformation, false, id);

@@ -194,7 +194,7 @@ internal static class SpaceUsage
     /// True for a link to another folder, whose files would be counted twice, and for a folder that is only on the
     /// internet, which Windows would download the list of. Folders of OneDrive look like links but are none.
     /// </summary>
-    private static bool IsElsewhere(string path, FileAttributes attributes)
+    internal static bool IsElsewhere(string path, FileAttributes attributes)
     {
         if ((attributes & RecallOnOpen) != 0)
         {
