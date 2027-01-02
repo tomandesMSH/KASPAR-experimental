@@ -41,6 +41,31 @@ public class AppPackagesTests
             App("Microsoft.HEIFImageExtension", inStartMenu: false),
         ]));
 
+    /// <summary>The command line waits like this on the thread of the window. It did not end, although the app was gone.</summary>
+    [SystemFact]
+    public void Waiting_for_a_removal_does_not_block_its_end()
+    {
+        var before = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new StuckContext());
+        try
+        {
+            var removal = AppPackages.RemoveAsync(App("KASPAR.NoSuchApp") with { FullName = "KASPAR.NoSuchApp_1.0.0.0_x64__8wekyb3d8bbwe" });
+            Assert.Throws<AggregateException>(() => removal.Wait(TimeSpan.FromMinutes(1)));
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(before);
+        }
+    }
+
+    /// <summary>A window whose thread is busy waiting never gets to what is posted to it.</summary>
+    private sealed class StuckContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+        }
+    }
+
     [Theory]
     [InlineData("Weather", "Weather")]
     [InlineData("", "Some.Id")]

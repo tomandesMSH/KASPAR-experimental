@@ -3,7 +3,11 @@ namespace KASPAR.Services.Tweaks;
 /// <summary>A part of Windows that can be turned on or off.</summary>
 /// <param name="Id">The name DISM uses. Its state is shown, and turning it off also turns off everything below it.</param>
 /// <param name="TurnOnId">What to turn on instead of <paramref name="Id"/>, where that alone would be too much or too little.</param>
-internal sealed record OptionalFeature(string Id, string Name, string Description, string? TurnOnId = null);
+internal sealed record OptionalFeature(string Id, string Name, string Description, string? TurnOnId = null)
+{
+    /// <summary>Weakens the protection of the PC, so nothing turns it on unless somebody asks for exactly this one.</summary>
+    public bool IsUnsafe { get; init; }
+}
 
 /// <param name="IsPending">Windows finishes the last change to it at the next restart.</param>
 internal sealed record FeatureState(OptionalFeature Feature, bool IsOn, bool IsPending);
@@ -34,8 +38,8 @@ internal static class OptionalFeatures
         new("WorkFolders-Client", "Work Folders", "Syncs files with the server of a company"),
         new("TelnetClient", "Telnet Client", "Command to reach old devices. Sends everything unencrypted"),
         // The client is for reaching old devices. Nobody needs this PC to offer its own files that way.
-        new("SMB1Protocol", "SMB 1.0", "For network drives from before 2010. Unsafe, leave it off if you can", "SMB1Protocol-Client"),
-        new("MicrosoftWindowsPowerShellV2Root", "PowerShell 2.0", "Outdated and skips security checks. Off is safer"),
+        new("SMB1Protocol", "SMB 1.0", "For network drives from before 2010. Unsafe, leave it off if you can", "SMB1Protocol-Client") { IsUnsafe = true },
+        new("MicrosoftWindowsPowerShellV2Root", "PowerShell 2.0", "Outdated and skips security checks. Off is safer") { IsUnsafe = true },
     ];
 
     /// <summary>The known features that this edition of Windows has. Takes several seconds.</summary>

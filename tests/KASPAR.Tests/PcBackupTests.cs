@@ -272,6 +272,56 @@ public sealed class PcBackupTests : IDisposable
         Assert.Contains("service-off-fax", TweakProfile.Parse(File.ReadAllText(Path.Combine(_dir, "kaspar-profile.json"))).Tweaks!);
     }
 
+    private static FeatureState Feature(string id, bool isOn) => new(OptionalFeatures.Known.Single(f => f.Id == id), isOn, false);
+
+    private OriginalValueStore Originals => new(Path.Combine(_dir, "originals.json"));
+
+    [Fact]
+    public void Features_that_were_on_are_turned_on_again()
+    {
+        var saved = PcBackup.SaveFeatures(_dir,
+            [Feature("NetFx3", true), Feature("VirtualMachinePlatform", true), Feature("Recall", true), Feature("TelnetClient", false), Feature("WindowsMediaPlayer", true)]);
+        Assert.Equal("4 Windows feature(s) saved", saved.Message);
+        Assert.Equal(["Windows features"], PcBackup.ToRestore(_dir).Where(p => p.Suggested).Select(p => p.Name));
+
+        List<(string, bool)> changed = [];
+        var outcome = PcBackup.RestoreFeatures(_dir,
+            [Feature("NetFx3", false), Feature("VirtualMachinePlatform", false), Feature("TelnetClient", true), Feature("WindowsMediaPlayer", true)],
+            Originals, (feature, on) =>
+            {
+                changed.Add((feature.Id, on));
+                return feature.Id == "VirtualMachinePlatform";
+            }, _ => { });
+
+        Assert.Equal([("NetFx3", true), ("VirtualMachinePlatform", true)], changed);
+        Assert.True(outcome.NeedsRestart);
+        Assert.Equal("2 Windows feature(s) turned on, 1 already on, not part of this Windows: Recall", outcome.Message);
+        // Undo in the window knows them.
+        Assert.Equal(2, OptionalFeatures.Changed(Originals, () => [Feature("NetFx3", true), Feature("VirtualMachinePlatform", true)]).Count);
+    }
+
+    [Fact]
+    public void A_feature_that_fails_does_not_stop_the_others_and_the_restart_is_still_named()
+    {
+        PcBackup.SaveFeatures(_dir, [Feature("NetFx3", true), Feature("VirtualMachinePlatform", true)]);
+        var error = Assert.Throws<InvalidOperationException>(() => PcBackup.RestoreFeatures(_dir,
+            [Feature("NetFx3", false), Feature("VirtualMachinePlatform", false)], Originals,
+            (feature, _) => feature.Id == "NetFx3" ? throw new InvalidOperationException("no internet") : true, _ => { }));
+        Assert.Equal("1 Windows feature(s) turned on, restart the PC to finish; could not turn on .NET Framework 3.5: no internet", error.Message);
+    }
+
+    /// <summary>The file can be changed by anyone who can write to the folder.</summary>
+    [Fact]
+    public void Unsafe_and_unknown_features_are_neither_saved_nor_restored()
+    {
+        var saved = PcBackup.SaveFeatures(_dir, [Feature("SMB1Protocol", true), Feature("MicrosoftWindowsPowerShellV2Root", true)]);
+        Assert.Equal("0 Windows feature(s) saved, without SMB 1.0 and PowerShell 2.0, which are unsafe", saved.Message);
+        Assert.Empty(Directory.GetFiles(_dir));
+
+        File.WriteAllLines(Path.Combine(_dir, "Windows features.txt"), ["SMB1Protocol", "IIS-WebServer", "NetFx3 /Source:x", ""]);
+        Assert.Contains("Turns on .NET Framework 3.5. ", Assert.Single(PcBackup.ToRestore(_dir)).Description);
+    }
+
     [Fact]
     public void Passwords_are_only_saved_when_asked_for()
     {

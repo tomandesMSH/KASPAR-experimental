@@ -21,6 +21,11 @@ public sealed class CommandLineTests : IDisposable
     private readonly List<Repair> _repairs = [];
     private Func<IReadOnlyList<ProgramUpdate>> _findUpdates = () => [];
     private Func<ProgramUpdate, bool> _update = _ => false;
+    private readonly FakeRegistry _registry = new();
+    private Func<IReadOnlyList<AppPackage>> _findApps = () => [];
+    private Action<AppPackage, bool> _uninstall = (_, _) => { };
+    private Func<IReadOnlyList<FeatureState>> _findFeatures = () => [];
+    private Func<OptionalFeature, bool, Action<int>, bool> _setFeature = (_, _, _) => false;
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
@@ -44,9 +49,11 @@ public sealed class CommandLineTests : IDisposable
     }
 
     private int Run(params string[] args) => new CommandLine(
-        _scripts, new FakeRegistry(), 19045, _output, () => Applied, () => History, () => Originals, () => _obstacle,
+        _scripts, _registry, 19045, _output, () => Applied, () => History, () => Originals, () => _obstacle,
         () => _toolChanges, _toolSettings, () => _parts, _ => _parts, () => _security,
-        () => _areas, () => _findUpdates(), u => _update(u), () => _health, _repairs).Execute(args);
+        () => _areas, () => _findUpdates(), u => _update(u), () => _health, _repairs,
+        () => _findApps(), (app, everyone) => _uninstall(app, everyone),
+        () => _findFeatures(), (feature, on, percent) => _setFeature(feature, on, percent)).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -644,6 +651,214 @@ public sealed class CommandLineTests : IDisposable
         Assert.Distinct(Repairs.All.Select(r => r.Id));
     }
 
+    private readonly List<(string Id, bool Everyone)> _uninstalled = [];
+
+    private void AddApps(params string[] ids)
+    {
+        _findApps = () => ids.Select(id => new AppPackage($"{id}_1_x64__abc", id, $"{id}_abc", $"Name of {id}", "", false, true)).ToList();
+        _uninstall = (app, everyone) =>
+        {
+            if (app.Id == "Some.Broken") throw new InvalidOperationException("no luck");
+            _uninstalled.Add((app.Id, everyone));
+        };
+    }
+
+    [Fact]
+    public void Apps_are_listed_while_KASPAR_is_open_and_stay()
+    {
+        AddApps("Microsoft.BingNews", "Some.Editor");
+        _obstacle = "KASPAR is open.";
+        Assert.Equal(CommandLine.Done, Run("--uninstall-apps"));
+        Assert.Matches(@"(?m)^often-removed +Microsoft\.BingNews +Name of Microsoft\.BingNews", _output.ToString());
+        Assert.Matches(@"(?m)^ +Some\.Editor +Name of Some\.Editor", _output.ToString());
+        Assert.Empty(_uninstalled);
+        Assert.Empty(History.Entries);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Only_the_named_apps_are_uninstalled_and_a_missing_one_is_skipped(bool everyone)
+    {
+        AddApps("Microsoft.BingNews", "Some.Editor", "Some.Editor.Extra");
+        string[] args = ["--uninstall-apps", "some.editor", "Not.There", "Some.Editor"];
+        Assert.Equal(CommandLine.Done, Run(everyone ? [.. args, "--everyone"] : args));
+        Assert.Equal([("Some.Editor", everyone)], _uninstalled);
+        Assert.Contains("Not.There: skipped", _output.ToString());
+        var entry = Assert.Single(History.Entries);
+        Assert.Equal("Uninstall Apps", entry.Name);
+        Assert.Equal("uninstalled Name of Some.Editor" + (everyone ? " for all accounts" : ""), entry.Message);
+    }
+
+    [Fact]
+    public void Often_removed_apps_can_be_uninstalled_together_with_others()
+    {
+        AddApps("Microsoft.BingNews", "king.com.CandyCrushSaga", "Some.Broken", "Some.Editor", "Some.Player");
+        Assert.Equal(CommandLine.SomeFailed, Run("--uninstall-apps", "often-removed", "Some.Broken", "Some.Player", "Microsoft.BingNews"));
+        Assert.Equal(["Microsoft.BingNews", "king.com.CandyCrushSaga", "Some.Player"], _uninstalled.Select(u => u.Id));
+        Assert.Contains("failed: no luck", _output.ToString());
+        Assert.False(Assert.Single(History.Entries).Success);
+    }
+
+    [Fact]
+    public void Without_a_list_or_with_an_obstacle_no_app_is_uninstalled()
+    {
+        AddApps("Some.Editor");
+        _obstacle = "This needs administrator rights.";
+        Assert.Equal(CommandLine.NotStarted, Run("--uninstall-apps", "Some.Editor"));
+        _obstacle = null;
+        _findApps = () => throw new InvalidOperationException("no answer");
+        Assert.Equal(CommandLine.NotStarted, Run("--uninstall-apps", "Some.Editor"));
+        Assert.Equal(CommandLine.NotStarted, Run("--uninstall-apps"));
+        Assert.Contains("no answer", _output.ToString());
+        Assert.Empty(_uninstalled);
+        Assert.Empty(History.Entries);
+    }
+
+    private DateTimeOffset? PausedUntil => WindowsUpdates.PausedUntil(_registry, DateTimeOffset.Now);
+
+    [Theory]
+    [InlineData("14", 14, false)]
+    [InlineData("92", 92, true)]
+    public void Updates_can_be_paused_and_resumed(string days, int expected, bool isLong)
+    {
+        Assert.Equal(CommandLine.Done, Run("--updates", "pause", days));
+        Assert.InRange((PausedUntil!.Value - DateTimeOffset.Now).TotalDays, expected - 0.1, expected);
+        Assert.Equal(isLong, _output.ToString().Contains("longer than Windows offers"));
+        // Revert everything has to find it, like a pause from the window.
+        Assert.NotNull(WindowsUpdates.PausedByKaspar(_registry, Originals, DateTimeOffset.Now));
+
+        Run("--updates");
+        Assert.Contains("Updates are paused until ", _output.ToString());
+        Assert.Equal(CommandLine.Done, Run("--updates", "RESUME"));
+        Assert.Empty(_registry.Values);
+        Assert.Equal(["Windows Updates", "Windows Updates"], History.Entries.Select(e => e.Name));
+    }
+
+    private void Install(string release) =>
+        _registry.Values[(Microsoft.Win32.RegistryHive.LocalMachine, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DisplayVersion")] = release;
+
+    [Fact]
+    public void Windows_can_be_kept_on_its_version_and_let_go()
+    {
+        Install("22H2");
+        Assert.Equal(CommandLine.Done, Run("--updates", "stay"));
+        Assert.Equal(CommandLine.Done, Run("--updates", "stay"));
+        Assert.Equal(new WindowsVersion("Windows 10", "22H2"), WindowsUpdates.LockedByKaspar(_registry, Originals));
+        Run("--updates");
+        Assert.Contains("Windows stays on Windows 10 22H2.", _output.ToString());
+
+        Assert.Equal(CommandLine.Done, Run("--updates", "move-on"));
+        Assert.Null(WindowsUpdates.Locked(_registry));
+        Assert.Contains("may move to a newer version again", _output.ToString());
+    }
+
+    [Fact]
+    public void A_policy_for_another_version_comes_back_and_the_output_says_so()
+    {
+        var other = new WindowsVersion("Windows 10", "21H2");
+        WindowsUpdates.Lock(other, _registry, new OriginalValueStore(Path.Combine(_dir, "of-somebody-else.json")));
+        Install("22H2");
+        Run("--updates", "stay");
+        Assert.Equal(CommandLine.Done, Run("--updates", "move-on"));
+        Assert.Equal(other, WindowsUpdates.Locked(_registry));
+        Assert.Contains("the policy for Windows 10 21H2 from before is back", _output.ToString());
+    }
+
+    [Fact]
+    public void Updates_that_cannot_be_changed_show_in_the_exit_code()
+    {
+        // Without an installed version: a Windows 10 from before 20H2.
+        Assert.Equal(CommandLine.SomeFailed, Run("--updates", "stay"));
+        _registry.Refuses = (_, _) => true;
+        Assert.Equal(CommandLine.SomeFailed, Run("--updates", "pause", "7"));
+        Assert.All(History.Entries, e => Assert.False(e.Success));
+        _registry.Refuses = (_, _) => false;
+        _obstacle = "This needs administrator rights.";
+        Assert.Equal(CommandLine.NotStarted, Run("--updates", "pause", "7"));
+        Assert.Empty(_registry.Values);
+    }
+
+    [Fact]
+    public void The_help_names_the_longest_pause()
+    {
+        Run("--help");
+        Assert.Contains($"for up to {CommandLine.MaxPauseDays} days", _output.ToString());
+    }
+
+    // ─── Windows features ───────────────────────────────────────────────────
+
+    private static FeatureState Feature(string id, bool isOn, bool isPending = false) =>
+        new(OptionalFeatures.Known.Single(f => f.Id == id), isOn, isPending);
+
+    [Fact]
+    public void Features_are_listed_while_KASPAR_is_open()
+    {
+        _obstacle = "KASPAR is open.";
+        _findFeatures = () => [Feature("NetFx3", true), Feature("TelnetClient", false, isPending: true)];
+        Assert.Equal(CommandLine.Done, Run("--features"));
+        Assert.Matches(@"On +NetFx3 +\.NET Framework 3\.5\r?\nOff +TelnetClient +Telnet Client \(after the next restart\)", _output.ToString());
+        Assert.Empty(History.Entries);
+    }
+
+    [Fact]
+    public void Only_the_named_features_change_and_what_they_were_is_remembered()
+    {
+        List<(string, bool)> changed = [];
+        _findFeatures = () => [Feature("NetFx3", true), Feature("TelnetClient", false), Feature("WorkFolders-Client", false)];
+        _setFeature = (feature, on, percent) =>
+        {
+            changed.Add((feature.Id, on));
+            percent(4);
+            percent(52);
+            percent(55);
+            return true;
+        };
+
+        Assert.Equal(CommandLine.Done, Run("--features", "ON", "telnetclient", "NetFx3", "Recall", "TelnetClient"));
+
+        Assert.Equal([("TelnetClient", true)], changed);
+        var output = _output.ToString();
+        Assert.Contains(".NET Framework 3.5: already on", output);
+        Assert.Contains("Recall: skipped, not part of this Windows", output);
+        Assert.Contains("turned on Telnet Client", output);
+        Assert.Contains("52%", output);
+        Assert.DoesNotContain("55%", output);
+        Assert.Contains("Restart the PC to finish.", output);
+        Assert.Equal(["Windows Features"], History.Entries.Select(e => e.Name));
+        // For Undo in the window and for --revert-all.
+        Assert.Equal("TelnetClient", Assert.Single(OptionalFeatures.Changed(Originals, () => [Feature("TelnetClient", true)])).Feature.Id);
+    }
+
+    [Fact]
+    public void A_feature_that_cannot_be_changed_does_not_stop_the_others_but_shows_in_the_exit_code()
+    {
+        _findFeatures = () => [Feature("NetFx3", true), Feature("TelnetClient", true)];
+        _setFeature = (feature, _, _) => feature.Id == "NetFx3" ? throw new InvalidOperationException("no luck") : false;
+        Assert.Equal(CommandLine.SomeFailed, Run("--features", "off", "NetFx3", "TelnetClient"));
+        Assert.Contains("failed: no luck", _output.ToString());
+        Assert.Contains("turned off Telnet Client", _output.ToString());
+    }
+
+    [Fact]
+    public void A_wrong_name_an_obstacle_or_a_missing_list_changes_no_feature()
+    {
+        _findFeatures = () => [Feature("TelnetClient", false)];
+        _setFeature = (_, _, _) => throw new InvalidOperationException("It must not be changed.");
+        Assert.Equal(CommandLine.NotStarted, Run("--features", "on", "TelnetClient", "Telnet"));
+        Assert.Contains("Telnet: KASPAR does not know this feature.", _output.ToString());
+
+        _obstacle = "KASPAR is open.";
+        Assert.Equal(CommandLine.NotStarted, Run("--features", "on", "TelnetClient"));
+
+        _obstacle = null;
+        _findFeatures = () => throw new InvalidOperationException("no access");
+        Assert.Equal(CommandLine.NotStarted, Run("--features", "on", "TelnetClient"));
+        Assert.Equal(CommandLine.NotStarted, Run("--features"));
+        Assert.Contains("no access", _output.ToString());
+        Assert.Empty(History.Entries);
+    }
+
     [Fact]
     public void List_shows_ids_and_states()
     {
@@ -665,6 +880,18 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("--clean", "x")]
     [InlineData("--clean", "--all", "x")]
     [InlineData("--update-programs", "x")]
+    [InlineData("--uninstall-apps", "--everyone")]
+    [InlineData("--uninstall-apps", "often-removed", "--evryone")]
+    [InlineData("--uninstall-apps", "")]
+    [InlineData("--features", "x")]
+    [InlineData("--features", "on")]
+    [InlineData("--features", "TelnetClient", "on")]
+    [InlineData("--updates", "x")]
+    [InlineData("--updates", "pause")]
+    [InlineData("--updates", "pause", "0")]
+    [InlineData("--updates", "pause", "-7")]
+    [InlineData("--updates", "pause", "93")]
+    [InlineData("--updates", "resume", "7")]
     [InlineData("--reapply", "x")]
     [InlineData("--revert-all", "x")]
     [InlineData("--backup")]

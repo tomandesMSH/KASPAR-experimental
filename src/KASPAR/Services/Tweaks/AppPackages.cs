@@ -134,7 +134,8 @@ internal static class AppPackages
     /// <summary>Removes the app with its settings and data for the user whose settings KASPAR changes.</summary>
     public static Task RemoveAsync(AppPackage app) => UserSid is { Length: > 0 } sid
         ? Task.Run(() => RemoveForUser(app, sid))
-        : RemoveAsync(app.FullName, RemovalOptions.None);
+        // On another thread like the rest: the command line waits on the thread of the window, which the end would need otherwise.
+        : Task.Run(() => RemoveAsync(app.FullName, RemovalOptions.None));
 
     /// <summary>
     /// Removes the app with its settings and data for every account, and stops Windows from installing it for new ones.

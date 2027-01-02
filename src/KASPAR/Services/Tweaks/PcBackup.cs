@@ -30,6 +30,7 @@ internal static partial class PcBackup
     private const string WifiFolder = "Wi-Fi";
     private const string PowerPlansFolder = "Power plans";
     private const string ActivePlanFile = "active.txt";
+    private const string FeaturesFile = "Windows features.txt";
     private const string ProgramsFile = "Programs.txt";
     private const string WingetFile = "winget.json";
     private const string RecoveryKeysFile = "BitLocker recovery keys.txt";
@@ -53,6 +54,8 @@ internal static partial class PcBackup
             (folder, _) => SaveProfile(folder, [.. ScriptCatalog.Categories.SelectMany(c => c.Scripts), .. ToolSettings.All], registry)),
         new("Power plans", "The ones that did not come with Windows, and which of them is in use", true,
             (folder, _) => SavePowerPlans(folder, PowerPlanManager.List(), RunTool)),
+        new("Windows features", "Which optional parts are on, such as .NET Framework 3.5 or WSL. Unsafe ones are left out", true,
+            (folder, _) => SaveFeatures(folder, OptionalFeatures.List())),
         new("Wi-Fi networks and passwords", "Not encrypted: anyone who can open the folder can read the passwords", false,
             (folder, _) => SaveWifi(folder, RunTool)),
         new("BitLocker recovery keys", "Open encrypted drives if Windows asks for a key. Anyone who can open the folder can read them", false,
@@ -78,7 +81,13 @@ internal static partial class PcBackup
             parts.Add(new("Power plans", $"Adds {plans.Count} power plan(s) and switches to the one that was in use", true,
                 (f, _) => RestorePowerPlans(f, PowerPlanManager.List(), RunTool, PowerPlanManager.Switch)));
         }
-        // After Wi-Fi, because it needs the internet.
+        // After Wi-Fi, because both need the internet. The features first, because some programs need them.
+        if (SavedFeatures(folder) is { Count: > 0 } features)
+        {
+            parts.Add(new("Windows features", $"Turns on {string.Join(", ", features.Select(f => f.Name))}. Some are downloaded from Microsoft", true,
+                (f, log) => RestoreFeatures(f, OptionalFeatures.List(), OriginalValueStore.Default,
+                    (feature, on) => OptionalFeatures.Set(feature, on, EveryTenth(log)), log)));
+        }
         if (Winget.Read(Path.Combine(folder, WingetFile)) is { Count: > 0 } programs)
         {
             parts.Add(new("Programs", $"Downloads and installs the newest version of {programs.Count} program(s) with winget. Can take a long time", false,
@@ -268,6 +277,89 @@ internal static partial class PcBackup
         return failed.Count == 0
             ? new BackupOutcome(done)
             : throw new InvalidOperationException($"{done}, {failed.Count} not accepted by Windows");
+    }
+
+    // ─── Windows features ───────────────────────────────────────────────────
+
+    /// <summary>One line for each feature that is on, with the name DISM uses first.</summary>
+    internal static BackupOutcome SaveFeatures(string folder, IReadOnlyList<FeatureState> features)
+    {
+        var on = features.Where(f => f.IsOn).Select(f => f.Feature).ToList();
+        var saved = on.Where(f => !f.IsUnsafe).ToList();
+        if (saved.Count > 0)
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllLines(Path.Combine(folder, FeaturesFile), saved.Select(f => $"{f.Id,-40} {f.Name}"));
+        }
+        var left = on.Except(saved).Select(f => f.Name).ToList();
+        return new BackupOutcome($"{saved.Count} Windows feature(s) saved"
+            + (left.Count > 0 ? $", without {string.Join(" and ", left)}, which {(left.Count == 1 ? "is" : "are")} unsafe" : ""));
+    }
+
+    /// <summary>Only the features KASPAR knows, because their ids become part of a command line.</summary>
+    private static IReadOnlyList<OptionalFeature> SavedFeatures(string folder)
+    {
+        try
+        {
+            var ids = File.ReadAllLines(Path.Combine(folder, FeaturesFile)).Select(line => line.Split(' ')[0]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return OptionalFeatures.Known.Where(f => !f.IsUnsafe && ids.Contains(f.Id)).ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>Only turns features on. One that is on here but was not in the backup may be new in this Windows.</summary>
+    internal static BackupOutcome RestoreFeatures(
+        string folder, IReadOnlyList<FeatureState> present, OriginalValueStore originals, Func<OptionalFeature, bool, bool> set, Action<string> log)
+    {
+        int added = 0, alreadyOn = 0;
+        List<string> missing = [], failed = [];
+        var needsRestart = false;
+        foreach (var feature in SavedFeatures(folder))
+        {
+            if (present.FirstOrDefault(p => p.Feature == feature) is not { } state)
+            {
+                missing.Add(feature.Name);
+                continue;
+            }
+            if (state.IsOn)
+            {
+                alreadyOn++;
+                continue;
+            }
+            log($"Turning on: {feature.Name}...");
+            try
+            {
+                needsRestart |= OptionalFeatures.Set(state, true, originals, set);
+                added++;
+            }
+            catch (Exception ex)
+            {
+                failed.Add($"{feature.Name}: {ex.Message}");
+            }
+        }
+        var done = $"{added} Windows feature(s) turned on" + (alreadyOn > 0 ? $", {alreadyOn} already on" : "")
+            + (missing.Count > 0 ? $", not part of this Windows: {string.Join(", ", missing)}" : "");
+        return failed.Count == 0
+            ? new BackupOutcome(done, needsRestart)
+            : throw new InvalidOperationException(
+                $"{done}{(needsRestart ? ", restart the PC to finish" : "")}; could not turn on {string.Join("; ", failed)}");
+    }
+
+    /// <summary>The tools report every tenth of a percent, and the output may go to a file.</summary>
+    internal static Action<int> EveryTenth(Action<string> log)
+    {
+        var shown = 0;
+        return percent =>
+        {
+            if (percent / 10 > shown / 10)
+            {
+                shown = percent;
+                log($"{percent}%");
+            }
+        };
     }
 
     // ─── BitLocker ──────────────────────────────────────────────────────────

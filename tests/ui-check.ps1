@@ -830,8 +830,8 @@ $box = Wait-For 'the box for the drivers' {
 $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
 Start-Sleep -Seconds 1
 Save-Screenshot '26-backup'
-Click-Button 'Back up (3)'
-Click-Button 'Done - Close' -seconds 120
+Click-Button 'Back up (4)'
+Click-Button 'Done - Close' -seconds 180
 Wait-For 'the backup in the status line' { Find-Named 'Back Up for Reinstall: * program(s) listed*; *saved in *' } | Out-Null
 $backup = Get-ChildItem ([Environment]::GetFolderPath('MyDocuments')) -Directory -Filter 'KASPAR backup *' | Select-Object -First 1
 if (-not $backup) { throw 'There is no folder with the backup.' }
@@ -847,7 +847,11 @@ $backupProfile = Join-Path $backup.FullName 'kaspar-profile.json'
 $saved = if (Test-Path $backupProfile) { (Get-Content $backupProfile -Raw | ConvertFrom-Json).tweaks } else { @() }
 Write-Host "Tweaks and settings in the backup: $saved"
 if ((Get-Service Spooler).StartType -eq 'Disabled' -and $saved -notcontains 'service-off-spooler') { throw 'The backup does not hold the print service.' }
-foreach ($rest in $backupProfile, (Join-Path $backup.FullName 'Power plans')) { if (Test-Path $rest) { Remove-Item $rest -Recurse } }
+$featuresFile = Join-Path $backup.FullName 'Windows features.txt'
+$savedFeatures = if (Test-Path $featuresFile) { Get-Content $featuresFile } else { @() }
+Write-Host "Windows features in the backup: $($savedFeatures -join '; ')"
+if ([bool] ($savedFeatures -match '^TelnetClient ') -ne (Test-Telnet)) { throw 'The backup is wrong about the Telnet client.' }
+foreach ($rest in $backupProfile, $featuresFile, (Join-Path $backup.FullName 'Power plans')) { if (Test-Path $rest) { Remove-Item $rest -Recurse } }
 Click-Button 'Open Back Up for Reinstall'
 Click-Button 'Restore...'
 Wait-For 'a restore window without anything to restore' { Find-Named 'No backup with something to restore in *' } | Out-Null
@@ -1150,6 +1154,40 @@ if (Test-Path $printJob) { throw 'The command line did not empty the print queue
 Set-Service Spooler -StartupType $startBefore
 # --update-programs is not run, because it would update everything on this machine. Only wrong use, which starts nothing.
 Run-Command '--update-programs jq' 2 | Out-Null
+# The test app once more, this time uninstalled from the command line. All other apps have to stay.
+if ($appInstalled) {
+    Invoke-Appx "Add-AppxPackage -Register '$appFolder\AppxManifest.xml'" | Out-Host
+    if (-not (Invoke-Appx '(Get-AppxPackage KASPAR.UICheck).Name')) { throw 'The test app could not be installed again.' }
+    $before = Run-Command '--uninstall-apps' 0
+    if ($before -notmatch "(?m)^ +KASPAR\.UICheck +$appName\r?$") { throw 'The command line does not list the test app.' }
+    Run-Command '--uninstall-apps KASPAR.UICheck --evryone' 2 | Out-Null
+    if (-not (Invoke-Appx '(Get-AppxPackage KASPAR.UICheck).Name')) { throw 'The command line uninstalled an app despite a wrong option.' }
+    $text = Run-Command '--uninstall-apps KASPAR.UICheck No.Such.App' 0
+    if ($text -notlike "*uninstalled $appName*") { throw 'The command line does not say what it uninstalled.' }
+    if ($text -notlike '*No.Such.App: skipped*') { throw 'The command line does not say that an app is not installed.' }
+    if (Invoke-Appx '(Get-AppxPackage KASPAR.UICheck).Name') { throw 'The command line did not uninstall the test app.' }
+    $count = { param($list) @($list -split "`n" -match '^(often-removed| ) ').Count }
+    $after = Run-Command '--uninstall-apps' 0
+    if ((& $count $after) -ne (& $count $before) - 1) { throw 'The command line uninstalled more than the test app.' }
+}
+Run-Command '--updates pause 93' 2 | Out-Null
+Run-Command '--updates pause 14' 0 | Out-Null
+$days = ([DateTimeOffset] (Get-ItemProperty $updateSettings).PauseUpdatesExpiryTime - [DateTimeOffset]::Now).TotalDays
+if ($days -lt 13.9 -or $days -gt 14) { throw "The command line paused updates for $days days." }
+if ((Run-Command '--updates' 0) -notlike '*Updates are paused until *') { throw 'The command line does not show the pause.' }
+Run-Command '--updates resume' 0 | Out-Null
+if ((Get-Item $updateSettings).GetValueNames() -like 'Pause*Time') { throw 'The command line left something of the pause.' }
+Run-Command '--updates stay' 0 | Out-Null
+if ((Get-Item $updatePolicy).GetValue('TargetReleaseVersion') -ne 1) { throw 'The command line does not keep Windows on its version.' }
+Run-Command '--updates move-on' 0 | Out-Null
+if ((Get-Item $updatePolicy).GetValueNames() -like 'TargetReleaseVersion*') { throw 'The command line still keeps Windows on its version.' }
+# A Windows feature. It is on at the end, for the backup below.
+Run-Command '--features on TelnetClient Telnet' 2 | Out-Null
+if ((Run-Command '--features' 0) -notmatch '(?m)^(On|Off) +TelnetClient +Telnet Client') { throw 'The command line does not list the Telnet client.' }
+Run-Command '--features off TelnetClient' 0 | Out-Null
+if (Test-Telnet) { throw 'The command line did not turn the Telnet client off.' }
+Run-Command '--features on TelnetClient' 0 | Out-Null
+if (-not (Test-Telnet)) { throw 'The command line did not turn the Telnet client on.' }
 # A backup with a tweak in it. The drivers are not put back, and the programs are known ones that must not be installed.
 $backupParent = Join-Path $env:TEMP 'kaspar backups'
 Run-Command "--apply `"$commandProfile`"" 0 | Out-Null
@@ -1162,10 +1200,12 @@ if ($text -notlike "*Saved in *$(Split-Path $backup -Leaf)*") { throw 'The comma
 if ((Get-Content (Join-Path $backup 'kaspar-profile.json') -Raw | ConvertFrom-Json).tweaks -notcontains 'detailedsd') { throw 'The backup does not hold the tweak.' }
 if (Test-Path (Join-Path $backup 'Wi-Fi')) { throw 'The backup holds passwords nobody asked for.' }
 Run-Command "--revert `"$commandProfile`"" 0 | Out-Null
+Run-Command '--features off TelnetClient' 0 | Out-Null
 foreach ($rest in 'Drivers', 'Power plans') { if (Test-Path (Join-Path $backup $rest)) { Remove-Item (Join-Path $backup $rest) -Recurse } }
 Set-Content (Join-Path $backup 'winget.json') '{"Sources":[{"SourceDetails":{"Name":"winget"},"Packages":[{"PackageIdentifier":"jqlang.jq"}]}]}'
 $text = Run-Command "--restore `"$backupParent`"" 0
 if ($text -notlike '*Programs: left out*') { throw 'The command line does not say that programs are left out.' }
+if (-not (Test-Telnet)) { throw 'The command line did not turn the Telnet client from the backup on.' }
 if ($text -notlike '*Detailed Shutdown: turned on*') { throw 'The command line did not restore the tweak.' }
 if ((Run-Command '--list' 0) -notmatch '(?m)^On +detailedsd ') { throw 'The restored tweak is not on.' }
 Run-Command "--revert `"$commandProfile`"" 0 | Out-Null
