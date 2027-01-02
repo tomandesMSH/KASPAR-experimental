@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using KASPAR.Models;
@@ -7,17 +8,19 @@ namespace KASPAR.Services;
 
 /// <summary>
 /// Turns the tweaks of a profile on or off, makes and restores backups, checks the security and the condition,
-/// repairs common problems, deletes leftover files and updates programs without a window, for scripts that set up or look after a PC.
+/// repairs common problems, deletes leftover files, updates programs, uninstalls apps and pauses Windows Update without a window,
+/// for scripts that set up or look after a PC.
 /// A profile holds known ids only, so this can do nothing the window could not do.
 /// </summary>
 internal sealed class CommandLine(
-    IReadOnlyList<ScriptDefinition> scripts, IRegistryReader registry, int windowsBuild, TextWriter output,
+    IReadOnlyList<ScriptDefinition> scripts, IRegistry registry, int windowsBuild, TextWriter output,
     Func<AppliedTweakStore> applied, Func<HistoryStore> history, Func<OriginalValueStore> originals, Func<string?> findObstacle,
     Func<IReadOnlyList<ScriptDefinition>> findToolChanges, IReadOnlyList<ScriptDefinition> toolSettings,
     Func<IReadOnlyList<BackupPart>> partsToSave, Func<string, IReadOnlyList<BackupPart>> partsToRestore,
     Func<IReadOnlyList<SecurityPart>> checkSecurity,
     Func<IReadOnlyList<CleanupArea>> cleanupAreas, Func<IReadOnlyList<ProgramUpdate>> findUpdates, Func<ProgramUpdate, bool> update,
-    Func<IReadOnlyList<SecurityPart>> checkHealth, IReadOnlyList<Repair> repairs)
+    Func<IReadOnlyList<SecurityPart>> checkHealth, IReadOnlyList<Repair> repairs,
+    Func<IReadOnlyList<AppPackage>> findApps, Action<AppPackage, bool> uninstall)
 {
     /// <summary>Exit codes. A tweak that this PC does not have is no failure, so one profile fits different PCs.</summary>
     public const int Done = 0, SomeFailed = 1, NotStarted = 2;
@@ -53,6 +56,20 @@ internal sealed class CommandLine(
         KASPAR.exe --update-programs     Updates the programs that Update Programs ticks from the start. An open
                                          program may be closed for it. With --all after it also the ones that
                                          usually update themselves
+        KASPAR.exe --uninstall-apps      Lists the apps that can be uninstalled, and changes nothing
+        KASPAR.exe --uninstall-apps <app> ...
+                                         Uninstalls these apps with their settings and data. Apps that are not
+                                         installed are skipped. often-removed stands for all apps that the list
+                                         marks that way. With --everyone after it for all accounts of this PC
+                                         and for new ones, but only the apps that this account has too
+        KASPAR.exe --updates             Shows whether Windows Update is paused and whether Windows stays on a
+                                         version, and changes nothing
+        KASPAR.exe --updates pause <days>
+                                         Pauses Windows Update, security fixes too, for up to 92 days
+        KASPAR.exe --updates resume      Ends the pause
+        KASPAR.exe --updates stay        Keeps Windows on the installed version, such as 24H2. Monthly updates
+                                         still come. Windows Home may ignore it
+        KASPAR.exe --updates move-on     Lets Windows move to newer versions again
         KASPAR.exe --list                Lists all tweaks with their state
 
         <profile> is a file from Export Profile, or the name of a preset:
@@ -61,14 +78,21 @@ internal sealed class CommandLine(
     private static readonly string[] Commands =
     [
         "--apply", "--revert", "--revert-all", "--reapply", "--export", "--backup", "--restore", "--check",
-        "--health", "--fix", "--clean", "--update-programs", "--list", "--help",
+        "--health", "--fix", "--clean", "--update-programs", "--uninstall-apps", "--updates",
+        "--list", "--help",
     ];
 
-    private const string All = "--all";
+    private const string All = "--all", Everyone = "--everyone", OftenRemoved = "often-removed";
+
+    /// <summary>Three months, the longest pause the window offers. The help names it too.</summary>
+    internal const int MaxPauseDays = 92;
+
+    /// <summary>Windows itself offers no longer pause.</summary>
+    private const int UsualPauseDays = 35;
 
     // The names of the tools in the window, for the history.
     private const string BackupTool = "Back Up for Reinstall", CleanupTool = "Free Up Space", UpdateTool = "Update Programs",
-        RepairTool = "Fix Problems";
+        RepairTool = "Fix Problems", AppsTool = "Uninstall Apps", UpdatesTool = "Windows Updates";
 
     /// <summary>False for anything unknown, such as the arguments of the updater; the window opens then as always.</summary>
     public static bool IsCommand(IReadOnlyList<string> args) =>
@@ -79,11 +103,15 @@ internal sealed class CommandLine(
     {
         UseConsoleOfCaller();
         return new CommandLine(
-            ScriptCatalog.Categories.SelectMany(c => c.Scripts).ToList(), new SystemRegistryReader(), WindowsBuild.Number, Console.Out,
+            ScriptCatalog.Categories.SelectMany(c => c.Scripts).ToList(), new SystemRegistry(), WindowsBuild.Number, Console.Out,
             () => new AppliedTweakStore(AppliedTweakStore.DefaultPath), () => new HistoryStore(HistoryStore.DefaultPath),
             () => OriginalValueStore.Default, FindObstacle, ToolChanges.Find, ToolSettings.All,
             () => PcBackup.ToSave(new SystemRegistry()), PcBackup.ToRestore, CheckSecurity,
-            DiskCleanup.Areas, Winget.FindUpdates, Winget.Update, PcHealth.Read, Repairs.All).Execute(args);
+            DiskCleanup.Areas, Winget.FindUpdates, Winget.Update, PcHealth.Read, Repairs.All,
+            // Listing them does not ask for an obstacle first, and the apps of another account would be misleading.
+            () => FindUserObstacle() is { } obstacle
+                ? throw new InvalidOperationException(obstacle) : AppPackages.ListAsync().GetAwaiter().GetResult(),
+            (app, everyone) => (everyone ? AppPackages.RemoveForEveryoneAsync(app) : AppPackages.RemoveAsync(app)).GetAwaiter().GetResult()).Execute(args);
     }
 
     internal int Execute(IReadOnlyList<string> args)
@@ -127,6 +155,20 @@ internal sealed class CommandLine(
                     return UpdatePrograms(all: false);
                 case ("--update-programs", 2) when IsAll(args[1]):
                     return UpdatePrograms(all: true);
+                case ("--uninstall-apps", 1):
+                    return ListApps();
+                case ("--uninstall-apps", _):
+                    return UninstallApps(args.Skip(1).ToList());
+                case ("--updates", 1):
+                    return ShowUpdates();
+                case ("--updates", 3) when Is(args[1], "pause") && DaysOf(args[2]) is { } days:
+                    return ChangeUpdates("Pause", () => PauseUpdates(days));
+                case ("--updates", 2) when Is(args[1], "resume"):
+                    return ChangeUpdates("Resume", ResumeUpdates);
+                case ("--updates", 2) when Is(args[1], "stay"):
+                    return ChangeUpdates("Stay on this version", StayOnVersion);
+                case ("--updates", 2) when Is(args[1], "move-on"):
+                    return ChangeUpdates("Allow newer versions", MoveOn);
                 case ("--apply", 2):
                     return Change(args[1], Apply);
                 case ("--revert", 2):
@@ -145,7 +187,9 @@ internal sealed class CommandLine(
         }
     }
 
-    private static bool IsAll(string argument) => argument.Equals(All, StringComparison.OrdinalIgnoreCase);
+    private static bool IsAll(string argument) => Is(argument, All);
+
+    private static bool Is(string argument, string expected) => argument.Equals(expected, StringComparison.OrdinalIgnoreCase);
 
     private void WriteUsage()
     {
@@ -526,6 +570,135 @@ internal sealed class CommandLine(
             return new BackupPart(name, "", u.Suggested, (_, _) => new BackupOutcome($"updated {name}", NeedsRestart: update(u)));
         }).ToList();
         return RunParts(parts, all, "", UpdateTool, "Run").Failed == 0 ? Done : SomeFailed;
+    }
+
+    // ─── Apps ───────────────────────────────────────────────────────────────
+
+    /// <summary>Only reads, like <see cref="Check"/>.</summary>
+    private int ListApps()
+    {
+        if (FindApps() is not { } apps)
+        {
+            return NotStarted;
+        }
+        foreach (var app in apps)
+        {
+            output.WriteLine($"{(app.OftenRemoved ? OftenRemoved : ""),-14} {app.Id,-45} {OnOneLine(app.Name)}");
+        }
+        output.WriteLine($"{apps.Count} app(s) can be uninstalled. Parts of Windows and programs with their own uninstaller are not listed.");
+        return Done;
+    }
+
+    private int UninstallApps(List<string> arguments)
+    {
+        var everyone = arguments.RemoveAll(a => Is(a, Everyone)) > 0;
+        var names = arguments.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        // A misspelled option must not be skipped like an app that is not installed: it may have limited what happens.
+        if (names.Count == 0 || names.Any(n => n.StartsWith('-') || n.Length == 0))
+        {
+            output.WriteLine($"Name the apps to uninstall, or {OftenRemoved}. Only {Everyone} can be added. --uninstall-apps alone lists the names.");
+            return NotStarted;
+        }
+        if (IsBlocked() || FindApps() is not { } apps)
+        {
+            return NotStarted;
+        }
+
+        foreach (var name in names.Where(n => !Is(n, OftenRemoved) && !apps.Any(a => Is(a.Id, n))))
+        {
+            output.WriteLine($"{OnOneLine(name)}: skipped, not installed for this account or not possible to uninstall");
+        }
+        var chosen = apps.Where(a => names.Any(n => Is(a.Id, n) || (a.OftenRemoved && Is(n, OftenRemoved)))).ToList();
+        if (chosen.Count == 0)
+        {
+            output.WriteLine("There is nothing to uninstall.");
+            return Done;
+        }
+        var parts = chosen.Select(a =>
+        {
+            var name = OnOneLine(a.Name);
+            return new BackupPart(name, "", true, (_, _) =>
+            {
+                uninstall(a, everyone);
+                return new BackupOutcome($"uninstalled {name}{(everyone ? " for all accounts" : "")}");
+            });
+        }).ToList();
+        return RunParts(parts, all: false, "", AppsTool, "Run").Failed == 0 ? Done : SomeFailed;
+    }
+
+    /// <summary>Null if Windows does not tell; the reason is written then.</summary>
+    private IReadOnlyList<AppPackage>? FindApps()
+    {
+        try
+        {
+            return findApps();
+        }
+        catch (Exception ex)
+        {
+            output.WriteLine($"Could not read the list of apps: {ex.Message}");
+            return null;
+        }
+    }
+
+    // ─── Windows Update ─────────────────────────────────────────────────────
+
+    /// <summary>Only reads, like <see cref="Check"/>.</summary>
+    private int ShowUpdates()
+    {
+        output.WriteLine(WindowsUpdates.PausedUntil(registry, DateTimeOffset.Now) is { } until
+            ? $"Updates are paused until {WindowsUpdates.DayOf(until)}."
+            : "Updates are not paused.");
+        output.WriteLine(WindowsUpdates.Locked(registry) is { } locked
+            ? $"Windows stays on {locked}."
+            : "Windows may move to a newer version.");
+        if (WindowsUpdates.Installed(registry, windowsBuild) is { } installed)
+        {
+            output.WriteLine($"Installed: {installed}");
+        }
+        return Done;
+    }
+
+    private static int? DaysOf(string text) =>
+        int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var days) && days is >= 1 and <= MaxPauseDays ? days : null;
+
+    /// <param name="change">Returns what it did, for the user to read.</param>
+    private int ChangeUpdates(string name, Func<string> change) =>
+        IsBlocked() ? NotStarted
+        : RunParts([new BackupPart(name, "", true, (_, _) => new BackupOutcome(change()))], all: false, "", UpdatesTool, "Run").Failed == 0
+            ? Done : SomeFailed;
+
+    private string PauseUpdates(int days)
+    {
+        var now = DateTimeOffset.Now;
+        WindowsUpdates.Pause(registry, originals(), now, now.AddDays(days));
+        return $"updates are paused until {WindowsUpdates.DayOf(now.AddDays(days))}"
+            + (days > UsualPauseDays ? ", longer than Windows offers, so it may shorten or end it" : "");
+    }
+
+    private string ResumeUpdates()
+    {
+        WindowsUpdates.Resume(registry, originals());
+        return "updates are no longer paused";
+    }
+
+    private string StayOnVersion()
+    {
+        var installed = WindowsUpdates.Installed(registry, windowsBuild)
+            ?? throw new InvalidOperationException("This version of Windows is too old for it.");
+        if (WindowsUpdates.Locked(registry) is not { } locked || !WindowsUpdates.IsFor(locked, installed))
+        {
+            WindowsUpdates.Lock(installed, registry, originals());
+        }
+        return $"Windows stays on {installed}";
+    }
+
+    private string MoveOn()
+    {
+        if (WindowsUpdates.Locked(registry) is { } locked)
+        {
+            WindowsUpdates.Unlock(locked, registry, originals());
+        }
+        return WindowsUpdates.AfterUnlock(registry);
     }
 
     /// <summary>The tools of Windows that save and restore do not know the folder this was started in.</summary>

@@ -108,10 +108,7 @@ internal static class WindowsUpdatesDialog
             else if (locked is not null && (isLocked ? stay.IsChecked != true : RemovesOther()))
             {
                 WindowsUpdates.Unlock(locked, registry, OriginalValueStore.Default);
-                // A policy from before KASPAR comes back.
-                done.Add(WindowsUpdates.Locked(registry) is { } before
-                    ? $"the policy for {before} from before is back"
-                    : "Windows may move to a newer version again");
+                done.Add(WindowsUpdates.AfterUnlock(registry));
             }
             return new ScriptResult(true, string.Join("; ", done));
         }

@@ -185,4 +185,9 @@ internal static class WindowsUpdates
     /// <param name="version">From <see cref="Locked"/>, so that a policy KASPAR did not set is removed too.</param>
     public static void Unlock(WindowsVersion version, IRegistry registry, OriginalValueStore originals) =>
         VersionLock(version).Revert(registry, originals);
+
+    /// <summary>What <see cref="Unlock"/> led to, for the user to read. A policy from before KASPAR comes back.</summary>
+    public static string AfterUnlock(IRegistryReader registry) => Locked(registry) is { } before
+        ? $"the policy for {before} from before is back"
+        : "Windows may move to a newer version again";
 }
