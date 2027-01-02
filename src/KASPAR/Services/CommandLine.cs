@@ -8,7 +8,8 @@ namespace KASPAR.Services;
 
 /// <summary>
 /// Turns the tweaks of a profile on or off, makes and restores backups, checks the security and the condition,
-/// repairs common problems, deletes leftover files, updates programs, uninstalls apps and pauses Windows Update without a window,
+/// repairs common problems, deletes leftover files, updates programs, uninstalls apps, turns Windows features on or off
+/// and pauses Windows Update without a window,
 /// for scripts that set up or look after a PC.
 /// A profile holds known ids only, so this can do nothing the window could not do.
 /// </summary>
@@ -20,7 +21,8 @@ internal sealed class CommandLine(
     Func<IReadOnlyList<SecurityPart>> checkSecurity,
     Func<IReadOnlyList<CleanupArea>> cleanupAreas, Func<IReadOnlyList<ProgramUpdate>> findUpdates, Func<ProgramUpdate, bool> update,
     Func<IReadOnlyList<SecurityPart>> checkHealth, IReadOnlyList<Repair> repairs,
-    Func<IReadOnlyList<AppPackage>> findApps, Action<AppPackage, bool> uninstall)
+    Func<IReadOnlyList<AppPackage>> findApps, Action<AppPackage, bool> uninstall,
+    Func<IReadOnlyList<FeatureState>> findFeatures, Func<OptionalFeature, bool, Action<int>, bool> setFeature)
 {
     /// <summary>Exit codes. A tweak that this PC does not have is no failure, so one profile fits different PCs.</summary>
     public const int Done = 0, SomeFailed = 1, NotStarted = 2;
@@ -62,6 +64,12 @@ internal sealed class CommandLine(
                                          installed are skipped. often-removed stands for all apps that the list
                                          marks that way. With --everyone after it for all accounts of this PC
                                          and for new ones, but only the apps that this account has too
+        KASPAR.exe --features            Lists the Windows features this PC has, such as WSL or .NET Framework 3.5,
+                                         with their state, and changes nothing. Needs administrator rights too
+        KASPAR.exe --features on <feature> ...
+                                         Turns these on. Some are downloaded from Microsoft
+        KASPAR.exe --features off <feature> ...
+                                         Turns these off
         KASPAR.exe --updates             Shows whether Windows Update is paused and whether Windows stays on a
                                          version, and changes nothing
         KASPAR.exe --updates pause <days>
@@ -78,7 +86,7 @@ internal sealed class CommandLine(
     private static readonly string[] Commands =
     [
         "--apply", "--revert", "--revert-all", "--reapply", "--export", "--backup", "--restore", "--check",
-        "--health", "--fix", "--clean", "--update-programs", "--uninstall-apps", "--updates",
+        "--health", "--fix", "--clean", "--update-programs", "--uninstall-apps", "--features", "--updates",
         "--list", "--help",
     ];
 
@@ -92,7 +100,8 @@ internal sealed class CommandLine(
 
     // The names of the tools in the window, for the history.
     private const string BackupTool = "Back Up for Reinstall", CleanupTool = "Free Up Space", UpdateTool = "Update Programs",
-        RepairTool = "Fix Problems", AppsTool = "Uninstall Apps", UpdatesTool = "Windows Updates";
+        RepairTool = "Fix Problems", AppsTool = "Uninstall Apps", UpdatesTool = "Windows Updates",
+        FeaturesTool = "Windows Features";
 
     /// <summary>False for anything unknown, such as the arguments of the updater; the window opens then as always.</summary>
     public static bool IsCommand(IReadOnlyList<string> args) =>
@@ -111,7 +120,8 @@ internal sealed class CommandLine(
             // Listing them does not ask for an obstacle first, and the apps of another account would be misleading.
             () => FindUserObstacle() is { } obstacle
                 ? throw new InvalidOperationException(obstacle) : AppPackages.ListAsync().GetAwaiter().GetResult(),
-            (app, everyone) => (everyone ? AppPackages.RemoveForEveryoneAsync(app) : AppPackages.RemoveAsync(app)).GetAwaiter().GetResult()).Execute(args);
+            (app, everyone) => (everyone ? AppPackages.RemoveForEveryoneAsync(app) : AppPackages.RemoveAsync(app)).GetAwaiter().GetResult(),
+            OptionalFeatures.List, OptionalFeatures.Set).Execute(args);
     }
 
     internal int Execute(IReadOnlyList<string> args)
@@ -159,6 +169,10 @@ internal sealed class CommandLine(
                     return ListApps();
                 case ("--uninstall-apps", _):
                     return UninstallApps(args.Skip(1).ToList());
+                case ("--features", 1):
+                    return ListFeatures();
+                case ("--features", > 2) when Is(args[1], "on") || Is(args[1], "off"):
+                    return ChangeFeatures(Is(args[1], "on"), args.Skip(2).ToList());
                 case ("--updates", 1):
                     return ShowUpdates();
                 case ("--updates", 3) when Is(args[1], "pause") && DaysOf(args[2]) is { } days:
@@ -506,16 +520,7 @@ internal sealed class CommandLine(
         }
         var parts = chosen.Select(c => c.Repair!).Select(r => new BackupPart(r.Name, r.Description, true, (_, log) =>
         {
-            var shown = 0;
-            r.Run(percent =>
-            {
-                // The tools report every tenth of a percent, and the output may go to a file.
-                if (percent / 10 > shown / 10)
-                {
-                    shown = percent;
-                    log($"{percent}%");
-                }
-            });
+            r.Run(PcBackup.EveryTenth(log));
             return new BackupOutcome($"repaired {r.Name}", r.NeedsRestart);
         })).ToList();
         return RunParts(parts, all: false, "", RepairTool, "Run").Failed == 0 ? Done : SomeFailed;
@@ -636,6 +641,79 @@ internal sealed class CommandLine(
         catch (Exception ex)
         {
             output.WriteLine($"Could not read the list of apps: {ex.Message}");
+            return null;
+        }
+    }
+
+    // ─── Windows features ───────────────────────────────────────────────────
+
+    /// <summary>Only reads, like <see cref="Check"/>.</summary>
+    private int ListFeatures()
+    {
+        if (FindFeatures() is not { } features)
+        {
+            return NotStarted;
+        }
+        foreach (var (feature, isOn, isPending) in features)
+        {
+            output.WriteLine($"{(isOn ? "On" : "Off"),-4} {feature.Id,-40} {feature.Name}{(isPending ? " (after the next restart)" : "")}");
+        }
+        return Done;
+    }
+
+    private int ChangeFeatures(bool on, List<string> names)
+    {
+        var chosen = names.Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(n => (Name: n, Feature: OptionalFeatures.Known.FirstOrDefault(f => Is(f.Id, n)))).ToList();
+        // All names first, like in Fix: a change can take many minutes.
+        if (chosen.Any(c => c.Feature is null))
+        {
+            foreach (var (name, _) in chosen.Where(c => c.Feature is null))
+            {
+                output.WriteLine($"{OnOneLine(name)}: KASPAR does not know this feature.");
+            }
+            output.WriteLine("--features alone lists the names.");
+            return NotStarted;
+        }
+        if (IsBlocked() || FindFeatures() is not { } present)
+        {
+            return NotStarted;
+        }
+
+        var (word, parts) = (on ? "on" : "off", new List<BackupPart>());
+        foreach (var feature in chosen.Select(c => c.Feature!))
+        {
+            if (present.FirstOrDefault(p => p.Feature == feature) is not { } state)
+            {
+                output.WriteLine($"{feature.Name}: skipped, not part of this Windows");
+            }
+            else if (state.IsOn == on)
+            {
+                output.WriteLine($"{feature.Name}: already {word}{(state.IsPending ? " after the next restart" : "")}");
+            }
+            else
+            {
+                parts.Add(new(feature.Name, feature.Description, true, (_, log) =>
+                {
+                    var percent = PcBackup.EveryTenth(log);
+                    var needsRestart = OptionalFeatures.Set(state, on, originals(), (f, turnOn) => setFeature(f, turnOn, percent));
+                    return new BackupOutcome($"turned {word} {feature.Name}", needsRestart);
+                }));
+            }
+        }
+        return RunParts(parts, all: false, "", FeaturesTool, "Run").Failed == 0 ? Done : SomeFailed;
+    }
+
+    /// <summary>Null if Windows does not tell; the reason is written then.</summary>
+    private IReadOnlyList<FeatureState>? FindFeatures()
+    {
+        try
+        {
+            return findFeatures();
+        }
+        catch (Exception ex)
+        {
+            output.WriteLine(ex.Message);
             return null;
         }
     }

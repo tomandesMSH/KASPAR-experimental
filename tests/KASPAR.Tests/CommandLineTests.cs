@@ -24,6 +24,8 @@ public sealed class CommandLineTests : IDisposable
     private readonly FakeRegistry _registry = new();
     private Func<IReadOnlyList<AppPackage>> _findApps = () => [];
     private Action<AppPackage, bool> _uninstall = (_, _) => { };
+    private Func<IReadOnlyList<FeatureState>> _findFeatures = () => [];
+    private Func<OptionalFeature, bool, Action<int>, bool> _setFeature = (_, _, _) => false;
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
@@ -50,7 +52,8 @@ public sealed class CommandLineTests : IDisposable
         _scripts, _registry, 19045, _output, () => Applied, () => History, () => Originals, () => _obstacle,
         () => _toolChanges, _toolSettings, () => _parts, _ => _parts, () => _security,
         () => _areas, () => _findUpdates(), u => _update(u), () => _health, _repairs,
-        () => _findApps(), (app, everyone) => _uninstall(app, everyone)).Execute(args);
+        () => _findApps(), (app, everyone) => _uninstall(app, everyone),
+        () => _findFeatures(), (feature, on, percent) => _setFeature(feature, on, percent)).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -783,6 +786,79 @@ public sealed class CommandLineTests : IDisposable
         Assert.Contains($"for up to {CommandLine.MaxPauseDays} days", _output.ToString());
     }
 
+    // ─── Windows features ───────────────────────────────────────────────────
+
+    private static FeatureState Feature(string id, bool isOn, bool isPending = false) =>
+        new(OptionalFeatures.Known.Single(f => f.Id == id), isOn, isPending);
+
+    [Fact]
+    public void Features_are_listed_while_KASPAR_is_open()
+    {
+        _obstacle = "KASPAR is open.";
+        _findFeatures = () => [Feature("NetFx3", true), Feature("TelnetClient", false, isPending: true)];
+        Assert.Equal(CommandLine.Done, Run("--features"));
+        Assert.Matches(@"On +NetFx3 +\.NET Framework 3\.5\r?\nOff +TelnetClient +Telnet Client \(after the next restart\)", _output.ToString());
+        Assert.Empty(History.Entries);
+    }
+
+    [Fact]
+    public void Only_the_named_features_change_and_what_they_were_is_remembered()
+    {
+        List<(string, bool)> changed = [];
+        _findFeatures = () => [Feature("NetFx3", true), Feature("TelnetClient", false), Feature("WorkFolders-Client", false)];
+        _setFeature = (feature, on, percent) =>
+        {
+            changed.Add((feature.Id, on));
+            percent(4);
+            percent(52);
+            percent(55);
+            return true;
+        };
+
+        Assert.Equal(CommandLine.Done, Run("--features", "ON", "telnetclient", "NetFx3", "Recall", "TelnetClient"));
+
+        Assert.Equal([("TelnetClient", true)], changed);
+        var output = _output.ToString();
+        Assert.Contains(".NET Framework 3.5: already on", output);
+        Assert.Contains("Recall: skipped, not part of this Windows", output);
+        Assert.Contains("turned on Telnet Client", output);
+        Assert.Contains("52%", output);
+        Assert.DoesNotContain("55%", output);
+        Assert.Contains("Restart the PC to finish.", output);
+        Assert.Equal(["Windows Features"], History.Entries.Select(e => e.Name));
+        // For Undo in the window and for --revert-all.
+        Assert.Equal("TelnetClient", Assert.Single(OptionalFeatures.Changed(Originals, () => [Feature("TelnetClient", true)])).Feature.Id);
+    }
+
+    [Fact]
+    public void A_feature_that_cannot_be_changed_does_not_stop_the_others_but_shows_in_the_exit_code()
+    {
+        _findFeatures = () => [Feature("NetFx3", true), Feature("TelnetClient", true)];
+        _setFeature = (feature, _, _) => feature.Id == "NetFx3" ? throw new InvalidOperationException("no luck") : false;
+        Assert.Equal(CommandLine.SomeFailed, Run("--features", "off", "NetFx3", "TelnetClient"));
+        Assert.Contains("failed: no luck", _output.ToString());
+        Assert.Contains("turned off Telnet Client", _output.ToString());
+    }
+
+    [Fact]
+    public void A_wrong_name_an_obstacle_or_a_missing_list_changes_no_feature()
+    {
+        _findFeatures = () => [Feature("TelnetClient", false)];
+        _setFeature = (_, _, _) => throw new InvalidOperationException("It must not be changed.");
+        Assert.Equal(CommandLine.NotStarted, Run("--features", "on", "TelnetClient", "Telnet"));
+        Assert.Contains("Telnet: KASPAR does not know this feature.", _output.ToString());
+
+        _obstacle = "KASPAR is open.";
+        Assert.Equal(CommandLine.NotStarted, Run("--features", "on", "TelnetClient"));
+
+        _obstacle = null;
+        _findFeatures = () => throw new InvalidOperationException("no access");
+        Assert.Equal(CommandLine.NotStarted, Run("--features", "on", "TelnetClient"));
+        Assert.Equal(CommandLine.NotStarted, Run("--features"));
+        Assert.Contains("no access", _output.ToString());
+        Assert.Empty(History.Entries);
+    }
+
     [Fact]
     public void List_shows_ids_and_states()
     {
@@ -807,6 +883,9 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("--uninstall-apps", "--everyone")]
     [InlineData("--uninstall-apps", "often-removed", "--evryone")]
     [InlineData("--uninstall-apps", "")]
+    [InlineData("--features", "x")]
+    [InlineData("--features", "on")]
+    [InlineData("--features", "TelnetClient", "on")]
     [InlineData("--updates", "x")]
     [InlineData("--updates", "pause")]
     [InlineData("--updates", "pause", "0")]
