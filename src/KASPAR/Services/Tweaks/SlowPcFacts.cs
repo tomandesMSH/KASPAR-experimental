@@ -209,7 +209,24 @@ internal sealed record SlowPcFacts
     }
 
     /// <summary>For example "Google Chrome" for chrome.exe.</summary>
-    internal static string? TitleOf(int id)
+    internal static string? TitleOf(int id) => PathOf(id) is { } path ? TitleOf(path) : null;
+
+    internal static string? TitleOf(string path)
+    {
+        try
+        {
+            // Reading from a network path could take a long time.
+            return !path.StartsWith(@"\\", StringComparison.Ordinal)
+                && FileVersionInfo.GetVersionInfo(path).FileDescription?.Trim() is { Length: > 0 } title ? title : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The file a process was started from; null if Windows does not tell.</summary>
+    internal static string? PathOf(int id)
     {
         const uint limitedInformation = 0x1000;
         var process = OpenProcess(limitedInformation, false, id);
@@ -221,13 +238,7 @@ internal sealed record SlowPcFacts
         {
             var path = new StringBuilder(1024);
             var length = path.Capacity;
-            // Reading from a network path could take a long time.
-            return QueryFullProcessImageName(process, 0, path, ref length) && !path.ToString().StartsWith(@"\\", StringComparison.Ordinal)
-                && FileVersionInfo.GetVersionInfo(path.ToString()).FileDescription?.Trim() is { Length: > 0 } title ? title : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return null;
+            return QueryFullProcessImageName(process, 0, path, ref length) ? path.ToString() : null;
         }
         finally
         {
