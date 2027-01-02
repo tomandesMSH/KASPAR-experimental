@@ -188,7 +188,7 @@ internal static class SpaceUsage
 
     // OneDrive and others show files that are only on the internet. FileAttributes has no names for the last two.
     private const FileAttributes RecallOnOpen = (FileAttributes)0x4_0000, RecallOnDataAccess = (FileAttributes)0x40_0000;
-    private const FileAttributes OnlyOnline = FileAttributes.Offline | RecallOnOpen | RecallOnDataAccess;
+    internal const FileAttributes OnlyOnline = FileAttributes.Offline | RecallOnOpen | RecallOnDataAccess;
 
     /// <summary>
     /// True for a link to another folder, whose files would be counted twice, and for a folder that is only on the
