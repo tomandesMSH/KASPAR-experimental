@@ -20,30 +20,31 @@ internal static class BlockedProgramsDialog
         var loading = new ProgressBar { IsIndeterminate = true };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var list = new StackPanel { Spacing = 12 };
+        var scroller = new ScrollViewer
+        {
+            Content = new StackPanel
+            {
+                Width = 430,
+                Spacing = 12,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "A blocked program still runs, but it reaches neither the internet nor other devices in your network. "
+                            + "It also gets no more updates.",
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                    choose, loading, status, list,
+                },
+            },
+            MaxHeight = 380,
+            Padding = new Thickness(0, 0, 14, 0),
+        };
         var dialog = new ContentDialog
         {
             XamlRoot = xamlRoot,
             Title = "Block Internet Access",
-            Content = new ScrollViewer
-            {
-                Content = new StackPanel
-                {
-                    Width = 430,
-                    Spacing = 12,
-                    Children =
-                    {
-                        new TextBlock
-                        {
-                            Text = "A blocked program still runs, but it reaches neither the internet nor other devices in your network. "
-                                + "It also gets no more updates.",
-                            TextWrapping = TextWrapping.Wrap,
-                        },
-                        choose, loading, status, list,
-                    },
-                },
-                MaxHeight = 380,
-                Padding = new Thickness(0, 0, 14, 0),
-            },
+            Content = scroller,
             PrimaryButtonText = "Look again",
             CloseButtonText = "Close",
             DefaultButton = ContentDialogButton.Close,
@@ -145,6 +146,7 @@ internal static class BlockedProgramsDialog
                 return;
             }
             var name = BlockedPrograms.NameOf(path);
+            scroller.ChangeView(null, 0, null); // the result is at the top
             SetBusy(true, $"Telling Windows Firewall about {name}...");
             string before;
             try
