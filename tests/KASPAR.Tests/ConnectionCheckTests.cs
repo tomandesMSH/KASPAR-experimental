@@ -258,7 +258,7 @@ public class ConnectionCheckTests
         try
         {
             var site = new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/");
-            var asked = ConnectionFacts.AskTwiceAsync(site, "hello", useProxy: false, TimeSpan.FromSeconds(10));
+            var asked = ConnectionFacts.AskTwiceAsync(site, site, "hello", useProxy: false, TimeSpan.FromSeconds(10));
             (await listener.AcceptTcpClientAsync()).Dispose();
             using (var second = await listener.AcceptTcpClientAsync())
             {

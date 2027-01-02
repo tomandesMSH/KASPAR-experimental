@@ -242,7 +242,7 @@ internal static class ConnectionCheck
         {
             WebAnswer.Works => new("Secure websites", SecurityLevel.Good, "Open"),
             WebAnswer.NotSecure => new("Secure websites", SecurityLevel.Problem, "The certificate is not trusted"),
-            _ => new("Secure websites", works ? SecurityLevel.Note : SecurityLevel.Problem, "www.microsoft.com does not open"),
+            _ => new("Secure websites", works ? SecurityLevel.Note : SecurityLevel.Problem, "www.microsoft.com and login.microsoftonline.com do not open"),
         });
         // Only a few old websites still need it, so it does not matter if secure ones open.
         found.Add(facts.Plain.Answer switch
