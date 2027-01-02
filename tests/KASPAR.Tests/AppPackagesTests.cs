@@ -91,4 +91,17 @@ public class AppPackagesTests
     public void Removing_for_one_user_names_the_package_and_the_user() =>
         Assert.EndsWith("Remove-AppxPackage -Package 'Some.App_1.0.0.0_x64__abc' -User 'S-1-5-21-1'\"",
             AppPackages.RemoveArguments("Some.App_1.0.0.0_x64__abc", "S-1-5-21-1"));
+
+    [Fact]
+    public async Task Does_not_wait_forever_for_Windows()
+    {
+        var never = new TaskCompletionSource<int>().Task;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => AppPackages.InTime(never, TimeSpan.FromMilliseconds(20)));
+        Assert.Contains("Restart the PC", error.Message);
+
+        Assert.Equal(7, await AppPackages.InTime(Task.FromResult(7), TimeSpan.FromMinutes(1)));
+        // An error of Windows itself stays as it is.
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(
+            () => AppPackages.InTime(Task.FromException<int>(new UnauthorizedAccessException()), TimeSpan.FromMinutes(1)));
+    }
 }
