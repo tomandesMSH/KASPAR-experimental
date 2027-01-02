@@ -61,13 +61,24 @@ public sealed class PcBackupTests : IDisposable
     [InlineData(3010, true)]
     public void Restoring_drivers_tells_when_a_restart_is_needed(int exitCode, bool needsRestart)
     {
-        Assert.Equal(needsRestart, PcBackup.RestoreDrivers(_dir, Tool(exitCode)).NeedsRestart);
+        Assert.Equal(needsRestart, PcBackup.RestoreDrivers(_dir, Tool(exitCode), () => 0).NeedsRestart);
         Assert.Equal([$"pnputil.exe /add-driver \"{Path.Combine(_dir, "Drivers", "*.inf")}\" /subdirs /install"], _commands);
     }
 
     [Fact]
     public void A_driver_that_Windows_refuses_is_an_error() =>
-        Assert.Throws<InvalidOperationException>(() => PcBackup.RestoreDrivers(_dir, Tool(2)));
+        Assert.Throws<InvalidOperationException>(() => PcBackup.RestoreDrivers(_dir, Tool(2), () => 0));
+
+    [Theory]
+    [InlineData(0, 2, "drivers added, 2 device(s) still have none. Device Problems shows them")]
+    [InlineData(0, 0, "drivers added")]
+    [InlineData(3010, 2, "drivers added")]
+    public void Restoring_drivers_tells_how_many_devices_still_have_none(int exitCode, int without, string expected) =>
+        Assert.Equal(expected, PcBackup.RestoreDrivers(_dir, Tool(exitCode), () => without).Message);
+
+    [Fact]
+    public void Drivers_are_restored_even_if_the_devices_cannot_be_counted() =>
+        Assert.Equal("drivers added", PcBackup.RestoreDrivers(_dir, Tool(0), () => throw new InvalidOperationException()).Message);
 
     [Fact]
     public void Wifi_networks_are_saved_and_added_one_by_one()
