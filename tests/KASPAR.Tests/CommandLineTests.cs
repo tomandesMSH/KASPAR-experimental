@@ -31,6 +31,8 @@ public sealed class CommandLineTests : IDisposable
     private Action<StartupApp, bool> _setStartupApp = (_, _) => { };
     private Func<ConnectionReport> _connection = () => new("The internet works.", ConnectionHelp.None, []);
     private Func<SlowPcReport> _slow = () => new("Nothing slows this PC down right now.", []);
+    private Func<UpdateReport> _updates = () => new("Windows gets its updates.", [], []);
+    private Func<InstalledUpdate, Action<int>, bool> _uninstallUpdate = (_, _) => false;
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
@@ -60,7 +62,7 @@ public sealed class CommandLineTests : IDisposable
         () => _findApps(), (app, everyone) => _uninstall(app, everyone),
         () => _findFeatures(), (feature, on, percent) => _setFeature(feature, on, percent),
         () => _findStartupApps(), (app, on) => _setStartupApp(app, on),
-        () => _connection(), () => _slow()).Execute(args);
+        () => _connection(), () => _slow(), () => _updates(), (u, percent) => _uninstallUpdate(u, percent)).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -763,6 +765,64 @@ public sealed class CommandLineTests : IDisposable
         Assert.Empty(History.Entries);
     }
 
+    private static InstalledUpdate Installed(string key, string name) => new($"Package_for_{key}", key, name, new DateTime(2024, 12, 11), false);
+
+    [Fact]
+    public void Shows_why_updates_fail_and_which_can_be_uninstalled()
+    {
+        _obstacle = "KASPAR is open.";
+        _updates = () => new("One thing needs your attention.",
+            [new("Failed", [new("KB1\n  OK", SecurityLevel.Problem, "Failed once")])], [Installed("KB2", "Update\u001b[2J")]);
+
+        Assert.Equal(CommandLine.SomeFailed, Run("--updates", "check"));
+
+        Assert.Contains("PROBLEM  KB1   OK: Failed once", _output.ToString());
+        Assert.Contains("KB2                  2024-12-11 Update [2J", _output.ToString());
+        Assert.Contains("1 problem(s), 0 not checked. One thing needs your attention.", _output.ToString());
+        Assert.Empty(History.Entries);
+
+        _updates = () => new("Windows gets its updates.", [], null);
+        Assert.Equal(CommandLine.Done, Run("--updates", "check"));
+        _updates = () => throw new InvalidOperationException("no answer");
+        Assert.Equal(CommandLine.NotStarted, Run("--updates", "check"));
+    }
+
+    [Fact]
+    public void Uninstalls_only_the_named_update_and_warns_that_it_comes_back()
+    {
+        var removed = new List<string>();
+        _updates = () => new("", [], [Installed("KB1", "First"), Installed("KB12", "Second")]);
+        _uninstallUpdate = (u, _) => { removed.Add(u.Key); return true; };
+
+        Assert.Equal(CommandLine.Done, Run("--updates", "uninstall", "kb12"));
+
+        Assert.Equal(["KB12"], removed);
+        Assert.Contains("uninstalled Second", _output.ToString());
+        Assert.Contains("Restart the PC to finish.", _output.ToString());
+        Assert.Contains("Windows will install it again.", _output.ToString());
+        Assert.Equal(["Update Problems"], History.Entries.Select(e => e.Name));
+
+        Assert.Equal(CommandLine.Done, Run("--updates", "uninstall", "KB3"));
+        Assert.Contains("KB3: skipped", _output.ToString());
+        Assert.Single(removed);
+    }
+
+    [Fact]
+    public void An_update_that_cannot_be_uninstalled_shows_in_the_exit_code()
+    {
+        _updates = () => new("", [], [Installed("KB1", "First")]);
+        _uninstallUpdate = (_, _) => throw new InvalidOperationException("It is permanent.");
+        Assert.Equal(CommandLine.SomeFailed, Run("--updates", "uninstall", "KB1"));
+        Assert.Contains("failed: It is permanent.", _output.ToString());
+        Assert.DoesNotContain("install it again", _output.ToString());
+
+        _updates = () => new("", [], null);
+        Assert.Equal(CommandLine.NotStarted, Run("--updates", "uninstall", "KB1"));
+        _obstacle = "KASPAR is open.";
+        _updates = () => throw new InvalidOperationException("It must not look.");
+        Assert.Equal(CommandLine.NotStarted, Run("--updates", "uninstall", "KB1"));
+    }
+
     private DateTimeOffset? PausedUntil => WindowsUpdates.PausedUntil(_registry, DateTimeOffset.Now);
 
     [Theory]
@@ -999,6 +1059,8 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("--startup", "off")]
     [InlineData("--startup", "off", "")]
     [InlineData("--startup", "off", "Steam", "--all")]
+    [InlineData("--updates", "check", "x")]
+    [InlineData("--updates", "uninstall")]
     [InlineData("--updates", "x")]
     [InlineData("--updates", "pause")]
     [InlineData("--updates", "pause", "0")]

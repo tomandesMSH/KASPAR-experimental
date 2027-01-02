@@ -8,8 +8,8 @@ namespace KASPAR.Services;
 
 /// <summary>
 /// Turns the tweaks of a profile on or off, makes and restores backups, checks the security and the condition,
-/// looks why the PC is slow or the internet does not work, repairs common problems, deletes leftover files, updates programs,
-/// uninstalls apps, turns Windows features and startup apps on or off and pauses Windows Update without a window,
+/// looks why the PC is slow or the internet or Windows Update does not work, repairs common problems, deletes leftover files, updates programs,
+/// uninstalls apps, turns Windows features and startup apps on or off, pauses Windows Update and uninstalls updates without a window,
 /// for scripts that set up or look after a PC.
 /// A profile holds known ids only, so this can do nothing the window could not do.
 /// </summary>
@@ -24,7 +24,8 @@ internal sealed class CommandLine(
     Func<IReadOnlyList<AppPackage>> findApps, Action<AppPackage, bool> uninstall,
     Func<IReadOnlyList<FeatureState>> findFeatures, Func<OptionalFeature, bool, Action<int>, bool> setFeature,
     Func<IReadOnlyList<StartupApp>> findStartupApps, Action<StartupApp, bool> setStartupApp,
-    Func<ConnectionReport> checkConnection, Func<SlowPcReport> checkSpeed)
+    Func<ConnectionReport> checkConnection, Func<SlowPcReport> checkSpeed,
+    Func<UpdateReport> checkUpdates, Func<InstalledUpdate, Action<int>, bool> uninstallUpdate)
 {
     /// <summary>Exit codes. A tweak that this PC does not have is no failure, so one profile fits different PCs.</summary>
     public const int Done = 0, SomeFailed = 1, NotStarted = 2;
@@ -95,6 +96,13 @@ internal sealed class CommandLine(
         KASPAR.exe --updates stay        Keeps Windows on the installed version, such as 24H2. Monthly updates
                                          still come. Windows Home may ignore it
         KASPAR.exe --updates move-on     Lets Windows move to newer versions again
+        KASPAR.exe --updates check       Shows why updates fail or do not come and lists the installed ones, and
+                                         changes nothing. The exit code is 1 if there is a problem or something
+                                         could not be checked. Needs administrator rights for the list
+        KASPAR.exe --updates uninstall <update>
+                                         Uninstalls an update from that list, such as KB5044033 or 26100.2033.
+                                         Its security fixes are gone too, and Windows installs it again unless
+                                         updates are paused
         KASPAR.exe --list                Lists all tweaks with their state
 
         <profile> is a file from Export Profile, or the name of a preset:
@@ -118,6 +126,7 @@ internal sealed class CommandLine(
     // The names of the tools in the window, for the history.
     private const string BackupTool = "Back Up for Reinstall", CleanupTool = "Free Up Space", UpdateTool = "Update Programs",
         RepairTool = "Fix Problems", AppsTool = "Uninstall Apps", UpdatesTool = "Windows Updates",
+        UpdateProblemsTool = "Update Problems",
         FeaturesTool = "Windows Features", StartupTool = "Startup Apps";
 
     /// <summary>False for anything unknown, such as the arguments of the updater; the window opens then as always.</summary>
@@ -137,7 +146,7 @@ internal sealed class CommandLine(
             () => OfThisUser(() => AppPackages.ListAsync().GetAwaiter().GetResult()),
             (app, everyone) => (everyone ? AppPackages.RemoveForEveryoneAsync(app) : AppPackages.RemoveAsync(app)).GetAwaiter().GetResult(),
             OptionalFeatures.List, OptionalFeatures.Set, () => OfThisUser(StartupApps.List), StartupApps.SetEnabled,
-            ConnectionCheck.Read, SlowPcCheck.Read).Execute(args);
+            ConnectionCheck.Read, SlowPcCheck.Read, UpdateCheck.Read, UpdateCheck.Uninstall).Execute(args);
     }
 
     /// <summary>Listing does not ask for an obstacle first, and the apps of another account would be misleading.</summary>
@@ -203,6 +212,10 @@ internal sealed class CommandLine(
                     return ChangeStartupApps(Is(args[1], "on"), args.Skip(2).ToList());
                 case ("--updates", 1):
                     return ShowUpdates();
+                case ("--updates", 2) when Is(args[1], "check"):
+                    return CheckUpdates();
+                case ("--updates", 3) when Is(args[1], "uninstall"):
+                    return UninstallUpdate(args[2]);
                 case ("--updates", 3) when Is(args[1], "pause") && DaysOf(args[2]) is { } days:
                     return ChangeUpdates("Pause", () => PauseUpdates(days));
                 case ("--updates", 2) when Is(args[1], "resume"):
@@ -860,6 +873,76 @@ internal sealed class CommandLine(
         if (WindowsUpdates.Installed(registry, windowsBuild) is { } installed)
         {
             output.WriteLine($"Installed: {installed}");
+        }
+        return Done;
+    }
+
+    /// <summary>Only reads, like <see cref="Check"/>.</summary>
+    private int CheckUpdates()
+    {
+        output.WriteLine("Reading the update history and the installed updates. This can take a minute...");
+        UpdateReport report;
+        try
+        {
+            report = checkUpdates();
+        }
+        catch (Exception ex)
+        {
+            output.WriteLine($"The updates could not be checked: {ex.Message}");
+            return NotStarted;
+        }
+        var all = Show(report.Parts);
+        if (report.Installed is { Count: > 0 } installed)
+        {
+            output.WriteLine("Updates that --updates uninstall can name");
+            foreach (var update in installed)
+            {
+                var date = update.Installed?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                output.WriteLine($"  {update.Key,-20} {date,-10} {OnOneLine(update.Name)}");
+            }
+        }
+        return CountProblems(all, OnOneLine(report.Summary));
+    }
+
+    private int UninstallUpdate(string name)
+    {
+        if (IsBlocked())
+        {
+            return NotStarted;
+        }
+        output.WriteLine("Reading the installed updates. This can take a minute...");
+        IReadOnlyList<InstalledUpdate>? installed;
+        try
+        {
+            installed = checkUpdates().Installed;
+        }
+        catch (Exception ex)
+        {
+            output.WriteLine($"The updates could not be read: {ex.Message}");
+            return NotStarted;
+        }
+        if (installed is null)
+        {
+            output.WriteLine("Windows did not list its updates. --updates check says why.");
+            return NotStarted;
+        }
+        if (installed.FirstOrDefault(u => Is(u.Key, name)) is not { } update)
+        {
+            // One script for several PCs, and not all of them have the update.
+            output.WriteLine($"{OnOneLine(name)}: skipped, not in the list of installed updates. --updates check shows it.");
+            return Done;
+        }
+
+        var title = OnOneLine(update.Name);
+        var part = new BackupPart(title, "", true, (_, log) =>
+            new BackupOutcome($"uninstalled {title}", uninstallUpdate(update, PcBackup.EveryTenth(log))));
+        if (RunParts([part], all: false, "", UpdateProblemsTool, "Run").Failed > 0)
+        {
+            return SomeFailed;
+        }
+        if (WindowsUpdates.PausedUntil(registry, DateTimeOffset.Now) is null)
+        {
+            output.WriteLine("Windows will install it again. --updates pause 7 gives you time until a better one comes.");
         }
         return Done;
     }
