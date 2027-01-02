@@ -506,6 +506,40 @@ if (-not $fileUser.WaitForExit(5000)) { throw 'The program that uses the file st
 }).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 Wait-For 'the closed program in the status line' { Find-Named 'File in Use: closed powershell.exe*' } | Out-Null
 
+# A program of its own that goes online, and is blocked and allowed in the window. The dialog only lists the ones that are
+# connected at that moment, so this one loads something slowly all the time.
+Set-NetFirewallProfile -All -Enabled True
+$onlineFolder = Join-Path $env:TEMP 'kaspar online'
+New-Item -ItemType Directory -Force $onlineFolder | Out-Null
+$onlineProgram = Join-Path $onlineFolder 'kaspar-online.exe'
+Copy-Item 'C:\Windows\System32\curl.exe' $onlineProgram
+function Test-Online {
+    & $onlineProgram --silent --max-time 10 --output NUL http://www.msftconnecttest.com/connecttest.txt
+    $LASTEXITCODE -eq 0
+}
+if (-not (Test-Online)) { throw 'The program for the check is offline from the start.' }
+$download = Start-Process $onlineProgram '--silent --location --limit-rate 20k --output NUL https://github.com/git-for-windows/git/archive/refs/heads/main.zip' -WindowStyle Hidden -PassThru
+Start-Sleep -Seconds 3
+$searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('single programs')
+Click-Button 'Open Block Internet Access'
+function Press-Row([string] $name) {
+    (Wait-For "button '$name'" {
+        Find-Named $name -AlsoOffscreen | Where-Object { $_.Current.IsEnabled } | Select-Object -First 1
+    } 60).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+Press-Row 'Block: kaspar-online.exe'
+Wait-For 'the blocked program' { Find-Named '*1 program(s) blocked.' -AlsoOffscreen } 60 | Out-Null
+Save-Screenshot '45-block-internet-access'
+if (Test-Online) { throw 'The blocked program is still online.' }
+Press-Row 'Allow: kaspar-online.exe'
+Wait-For 'the allowed program' { Find-Named '*No program is blocked.' -AlsoOffscreen } 60 | Out-Null
+if (-not (Test-Online)) { throw 'The allowed program is still offline.' }
+if (-not $download.HasExited) { $download.Kill() }
+(Wait-For 'close button of Block Internet Access' {
+    Find-Named 'Close' | Where-Object { $_.Current.AutomationId -eq 'CloseButton' } | Select-Object -First 1
+}).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+Wait-For 'the program in the status line' { Find-Named 'Block Internet Access: blocked kaspar-online.exe; allowed kaspar-online.exe*' } | Out-Null
+
 # This machine has internet, and its network blocks pings, which must not look like a problem.
 $searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('connection check')
 Click-Button 'Open Connection Check'
@@ -1160,6 +1194,13 @@ Run-Command "--in-use `"$usedFolder`" --end" 0, 1 | Out-Null
 if (-not $fileUser.WaitForExit(5000)) { throw 'The command line does not end the program that uses a file.' }
 Remove-Item $usedFolder -Recurse
 Run-Command "--in-use `"$usedFolder`"" 2 | Out-Null
+# The same program from the command line. It is blocked at the end, so that undoing everything has to allow it.
+if ((Run-Command "--internet block `"$onlineProgram`" C:\Windows\explorer.exe" 1) -notlike '*part of Windows*') { throw 'The command line does not refuse a part of Windows.' }
+if (Test-Online) { throw 'The command line did not block the program.' }
+if ((Run-Command '--internet' 0) -notmatch '(?m)^Blocked +.*kaspar-online\.exe') { throw 'The command line does not list the blocked program.' }
+Run-Command '--internet allow kaspar-online.exe' 0 | Out-Null
+if (-not (Test-Online)) { throw 'The command line did not allow the program.' }
+Run-Command "--internet block `"$onlineProgram`"" 0 | Out-Null
 $commandProfile = Join-Path $env:TEMP 'kaspar-command.json'
 '{"format":"kaspar-profile","version":1,"tweaks":["detailedsd"]}' | Set-Content $commandProfile
 Run-Command "--apply `"$commandProfile`"" 0 | Out-Null
@@ -1201,6 +1242,7 @@ $undone = Run-Command '--revert-all' 0
 if ($undone -notlike '*Detailed Shutdown: turned off*') { throw 'The command line did not turn everything off.' }
 if ($undone -notlike '*Background Services: Printing: put back*') { throw 'The command line did not put the print service back.' }
 if (-not (Test-Telemetry)) { throw 'The telemetry task is still turned off.' }
+if ($undone -notlike '*Block Internet Access: *kaspar-online.exe: put back*' -or -not (Test-Online)) { throw 'The program is still blocked.' }
 foreach ($expected in 'Background Services: Customer Experience Program', "Startup Apps: $startupName", "Startup Apps: $taskName", 'App Permissions: Camera for desktop programs') {
     if ($undone -notlike "*${expected}: put back*") { throw "The command line did not put this back: $expected" }
 }
