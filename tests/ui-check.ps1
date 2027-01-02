@@ -461,6 +461,30 @@ Save-Screenshot '35-crash-history'
     Find-Named 'Close' | Where-Object { $_.Current.AutomationId -eq 'CloseButton' } | Select-Object -First 1
 }).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 
+# A device that is turned off and that this machine does not need. The tool turns it on again.
+$device = Get-PnpDevice -InstanceId 'ROOT\COMPOSITEBUS\0000' -ErrorAction SilentlyContinue
+if ($device) { pnputil.exe /disable-device $device.InstanceId | Out-Host }
+$isOff = $device -and $LASTEXITCODE -eq 0
+if (-not $isOff) { Write-Warning 'No device could be turned off, so the button of Device Problems is not checked.' }
+$searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('device problems')
+Click-Button 'Open Device Problems'
+if ($isOff) {
+    $turnOn = Wait-For 'the device that is turned off' { Find-Named "Turn on: $($device.FriendlyName)" -AlsoOffscreen | Select-Object -First 1 } 60
+    Wait-For 'what is wrong with it' { Find-Named 'Is turned off (code 22)*' -AlsoOffscreen } | Out-Null
+    Save-Screenshot '38-device-problems'
+    $turnOn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-For 'the device to work' { Find-Named "$($device.FriendlyName): works now.*" -AlsoOffscreen } 120 | Out-Null
+    if ((Get-PnpDevice -InstanceId $device.InstanceId).Status -ne 'OK') { throw 'The device is still turned off.' }
+} else {
+    Wait-For 'the answer about the devices' {
+        Find-Named 'Windows reports no problem with any device.'; Find-Named 'No device is broken*'; Find-Named '*your attention, marked with*'
+    } 60 | Out-Null
+}
+(Wait-For 'close button of the device problems' {
+    Find-Named 'Close' | Where-Object { $_.Current.AutomationId -eq 'CloseButton' } | Select-Object -First 1
+}).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+if ($isOff) { Wait-For 'the device in the status line' { Find-Named "Device Problems: turned on $($device.FriendlyName)" } | Out-Null }
+
 # A program that keeps the PC awake, and the timers that may wake it.
 $awakeCode = @'
 $kernel = Add-Type -PassThru -Namespace Native -Name Awake -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint state);'
@@ -1032,7 +1056,7 @@ if ((Get-ItemProperty $extensions).'987' -notlike 'kasparcheck;*') { throw 'The 
 Remove-ItemProperty $extensions '987'
 # What is found depends on the machine, so this only checks that every part answers and that the exit code fits.
 $text = Run-Command '--health' 0, 1
-foreach ($part in 'Drives', 'Free space', 'Encryption', 'Crashes of the last 30 days') {
+foreach ($part in 'Drives', 'Free space', 'Encryption', 'Devices', 'Crashes of the last 30 days') {
     if ($text -notmatch "(?m)^$part\r?$") { throw "The health check says nothing about: $part" }
 }
 if ($text -notmatch '(?m)^  (OK|Note|PROBLEM) +C: .+ free of ') { throw 'The health check does not show the free space.' }
