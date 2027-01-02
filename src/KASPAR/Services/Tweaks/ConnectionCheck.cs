@@ -272,11 +272,13 @@ internal static class ConnectionCheck
     };
 
     /// <summary>For a helper. The addresses in it are the ones of the own network.</summary>
-    internal static string ToText(ConnectionReport report, DateTime now)
+    internal static string ToText(ConnectionReport report, DateTime now) => ToText("Connection Check", report.Summary, report.Parts, now);
+
+    internal static string ToText(string tool, string summary, IReadOnlyList<SecurityPart> parts, DateTime now)
     {
         var text = new StringBuilder();
-        text.AppendLine(CultureInfo.InvariantCulture, $"Connection Check of KASPAR, {now:yyyy-MM-dd HH:mm}").AppendLine(report.Summary);
-        foreach (var part in report.Parts)
+        text.AppendLine(CultureInfo.InvariantCulture, $"{tool} of KASPAR, {now:yyyy-MM-dd HH:mm}").AppendLine(summary);
+        foreach (var part in parts)
         {
             text.AppendLine().AppendLine(part.Title);
             foreach (var finding in part.Findings)
