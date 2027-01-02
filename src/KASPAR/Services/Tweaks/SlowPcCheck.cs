@@ -29,7 +29,7 @@ internal static class SlowPcCheck
         ["MsMpEng"] = "Microsoft Defender, which looks through files. It ends by itself, so leave the PC on for a while",
         ["TiWorker"] = "Windows installs updates or tidies up after them. It ends by itself, so leave the PC on for a while",
         ["TrustedInstaller"] = "Windows installs updates or tidies up after them. It ends by itself, so leave the PC on for a while",
-        ["SearchIndexer"] = "Windows makes a list of your files for its search. It ends by itself, so leave the PC on for a while",
+        ["SearchIndexer"] = "Windows makes a list of your files for its search. It ends by itself, so leave the PC on for a while. If it never does, Fix Problems makes the list again",
         ["CompatTelRunner"] = "Telemetry of Windows. Background Services can turn off its tasks",
         ["WmiPrvSE"] = "It answers programs that ask about this PC. If it stays busy, restart the PC",
         ["vmmem"] = "A virtual machine, for example of WSL, Docker or Windows Sandbox",

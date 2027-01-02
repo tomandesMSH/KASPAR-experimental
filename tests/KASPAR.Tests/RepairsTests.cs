@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using KASPAR.Services.Tweaks;
+using Microsoft.Win32;
 using Xunit;
 
 namespace KASPAR.Tests;
@@ -54,6 +55,33 @@ public sealed class RepairsTests : IDisposable
         Repairs.MoveAwayAndDelete(Folder); // nothing there is fine too
     }
 
+    [Theory]
+    [InlineData(null, null, 3, null)]
+    [InlineData("RemoveWindowsStore", 0, 3, null)]
+    [InlineData("RemoveWindowsStore", 1, 3, "policy")]
+    [InlineData(null, null, 4, "turned off: wuauserv, ClipSVC.")]
+    public void The_store_says_what_keeps_it_from_working(string? policy, int? value, int start, string? expected)
+    {
+        var registry = new FakeRegistry();
+        foreach (var service in new[] { "wuauserv", "ClipSVC" })
+        {
+            registry.Values[(RegistryHive.LocalMachine, $@"SYSTEM\CurrentControlSet\Services\{service}", "Start")] = start;
+        }
+        if (policy is not null)
+        {
+            registry.Values[(RegistryHive.LocalMachine, @"SOFTWARE\Policies\Microsoft\WindowsStore", policy)] = value!;
+        }
+        var obstacle = Repairs.StoreObstacle(registry);
+        if (expected is null)
+        {
+            Assert.Null(obstacle);
+        }
+        else
+        {
+            Assert.Contains(expected, obstacle);
+        }
+    }
+
     // ─── Real Windows ───────────────────────────────────────────────────────
 
     private static void Run(string name) => Repairs.All.Single(r => r.Name == name).Run(_ => { });
@@ -69,6 +97,118 @@ public sealed class RepairsTests : IDisposable
 
         Assert.False(File.Exists(job));
         Assert.NotEmpty(Process.GetProcessesByName("spoolsv"));
+    }
+
+    private static void AssertRuns(string service) =>
+        // 1056: it is running already.
+        Assert.Equal(1056, SystemCommand.Run("sc.exe", $"start {service}", TimeSpan.FromMinutes(1)));
+
+    [SystemFact]
+    public void The_sound_services_run_afterwards()
+    {
+        SystemCommand.Run("sc.exe", "config AudioEndpointBuilder start= demand", TimeSpan.FromMinutes(1)); // may be off on a server
+        SystemCommand.Run("sc.exe", "config Audiosrv start= demand", TimeSpan.FromMinutes(1));
+        Run("No sound");
+        AssertRuns("AudioEndpointBuilder");
+        AssertRuns("Audiosrv");
+        Run("No sound"); // now that they ran before
+        AssertRuns("Audiosrv");
+    }
+
+    [SystemFact]
+    public void The_search_index_is_made_again()
+    {
+        const string name = "Search finds nothing or stays empty";
+        var registry = new SystemRegistry();
+        if (WindowsServices.CurrentStart(registry, "WSearch") is null)
+        {
+            Assert.Contains("no search index", Assert.Throws<InvalidOperationException>(() => Run(name)).Message);
+            return;
+        }
+        SystemCommand.Run("sc.exe", "config WSearch start= disabled", TimeSpan.FromMinutes(1));
+        Assert.Contains("Background Services", Assert.Throws<InvalidOperationException>(() => Run(name)).Message);
+
+        SystemCommand.Run("sc.exe", "config WSearch start= demand", TimeSpan.FromMinutes(1));
+        Run(name);
+        AssertRuns("WSearch");
+        // The service sets it again as soon as the new index is there.
+        var clock = Stopwatch.StartNew();
+        while (registry.ReadValue(RegistryHive.LocalMachine, Repairs.SearchKey, Repairs.SearchIsSetUp) is not 1)
+        {
+            Assert.True(clock.Elapsed < TimeSpan.FromMinutes(1), "Windows did not make a new index.");
+            Thread.Sleep(500);
+        }
+    }
+
+    [SystemFact]
+    public void Saved_icons_are_deleted_and_nothing_next_to_them()
+    {
+        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Explorer");
+        Directory.CreateDirectory(folder);
+        var icons = Path.Combine(folder, "iconcache_kaspar.db");
+        var other = Path.Combine(folder, "kaspar-test.txt");
+        File.WriteAllText(icons, "x");
+        File.WriteAllText(other, "x");
+        try
+        {
+            Run("Icons or previews are wrong");
+            Assert.False(File.Exists(icons));
+            Assert.True(File.Exists(other));
+        }
+        finally
+        {
+            File.Delete(other);
+        }
+    }
+
+    [SystemFact]
+    public void Folder_views_are_forgotten_and_the_desktop_stays()
+    {
+        const string folders = @"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\99999\Shell";
+        const string desktop = @"Software\Microsoft\Windows\Shell\Bags\99999";
+        var registry = new SystemRegistry();
+        registry.WriteValue(RegistryHive.CurrentUser, folders, "Mode", 1);
+        registry.WriteValue(RegistryHive.CurrentUser, desktop, "Mode", 1);
+        try
+        {
+            Run("Folders look different each time");
+            Assert.Null(registry.ReadValue(RegistryHive.CurrentUser, folders, "Mode"));
+            Assert.Equal(1, registry.ReadValue(RegistryHive.CurrentUser, desktop, "Mode"));
+        }
+        finally
+        {
+            registry.DeleteKey(RegistryHive.CurrentUser, desktop);
+        }
+    }
+
+    [SystemFact]
+    public void The_cache_of_the_store_is_emptied_and_its_settings_stay()
+    {
+        var store = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages", "Microsoft.WindowsStore_8wekyb3d8bbwe");
+        var hadStore = Directory.Exists(store);
+        var cache = Path.Combine(store, "LocalCache", "kaspar-test.txt");
+        var setting = Path.Combine(store, "Settings", "kaspar-test.txt");
+        foreach (var file in new[] { cache, setting })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, "x");
+        }
+        try
+        {
+            // A service can be off on the build machine, which is an error with its name.
+            var error = Record.Exception(() => Run("Microsoft Store does not open"));
+            Assert.Equal(Repairs.StoreObstacle(new SystemRegistry()), error?.Message);
+            Assert.False(File.Exists(cache));
+            Assert.True(File.Exists(setting));
+        }
+        finally
+        {
+            File.Delete(setting);
+            if (!hadStore)
+            {
+                Directory.Delete(store, recursive: true);
+            }
+        }
     }
 
     [SystemFact]

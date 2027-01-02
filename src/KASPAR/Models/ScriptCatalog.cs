@@ -797,7 +797,7 @@ public static class ScriptCatalog
                 {
                     Id = "fixproblems",
                     Name = "Fix Problems",
-                    Description = "Repairs printing, Windows Update, the network and more",
+                    Description = "Repairs sound, search, printing, Windows Update and more",
                     Tag = ScriptTag.Moderate,
                     Dialog = FixProblemsDialog.ShowAsync,
                     Interactive = true,
