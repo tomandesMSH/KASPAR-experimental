@@ -1216,6 +1216,9 @@ if (-not (Test-Path $printJob)) { throw 'The command line repaired something des
 if ((Run-Command '--fix printer' 0) -notlike '*repaired Printer does not print*') { throw 'The command line does not say what it repaired.' }
 if (Test-Path $printJob) { throw 'The command line did not empty the print queue.' }
 Set-Service Spooler -StartupType $startBefore
+# The taskbar has to come back after a repair that closes Explorer.
+if ((Run-Command '--fix icons folder-views' 0) -notlike '*repaired Icons or previews are wrong*') { throw 'The command line does not say that it repaired the icons.' }
+Wait-For 'the taskbar after the repair' { Get-Process explorer -ErrorAction SilentlyContinue } | Out-Null
 # --update-programs is not run, because it would update everything on this machine. Only wrong use, which starts nothing.
 Run-Command '--update-programs jq' 2 | Out-Null
 # The test app once more, this time uninstalled from the command line. All other apps have to stay.
