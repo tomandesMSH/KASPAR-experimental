@@ -1,8 +1,9 @@
 namespace KASPAR.Services.Tweaks;
 
 /// <summary>One thing the Fix Problems tool can do.</summary>
+/// <param name="Id">For the command line, so it must stay the same.</param>
 /// <param name="Run">Throws if it did not work. Gets a callback for its progress in percent.</param>
-internal sealed record Repair(string Name, string Description, Action<Action<int>> Run, bool NeedsRestart = false);
+internal sealed record Repair(string Id, string Name, string Description, Action<Action<int>> Run, bool NeedsRestart = false);
 
 /// <summary>Well-known repairs that need no choices. They only use tools and folders that belong to Windows.</summary>
 internal static class Repairs
@@ -12,17 +13,17 @@ internal static class Repairs
 
     public static IReadOnlyList<Repair> All { get; } =
     [
-        new("Taskbar, Start or desktop hangs", "Restarts Explorer. Open folder windows are closed",
+        new("taskbar", "Taskbar, Start or desktop hangs", "Restarts Explorer. Open folder windows are closed",
             _ => TweakLibrary.RestartExplorer()),
-        new("Printer does not print", "Deletes all waiting print jobs and restarts the print service",
+        new("printer", "Printer does not print", "Deletes all waiting print jobs and restarts the print service",
             _ => ClearPrintQueue()),
-        new("Websites do not open", "Clears saved DNS answers and resets Winsock. A VPN program may have to be installed again",
+        new("network", "Websites do not open", "Clears saved DNS answers and resets Winsock. A VPN program may have to be installed again",
             _ => ResetNetwork(), NeedsRestart: true),
-        new("Windows Update fails", "Deletes its downloads and its list of past updates. Installed updates stay",
+        new("windows-update", "Windows Update fails", "Deletes its downloads and its list of past updates. Installed updates stay",
             _ => ResetWindowsUpdate()),
-        new("Clock is wrong", "Gets the time from the internet again",
+        new("clock", "Clock is wrong", "Gets the time from the internet again",
             _ => SyncClock()),
-        new("Windows files are damaged", "Checks and repairs them with DISM and SFC. Takes 10 to 60 minutes and needs the internet",
+        new("system-files", "Windows files are damaged", "Checks and repairs them with DISM and SFC. Takes 10 to 60 minutes and needs the internet",
             RepairSystemFiles),
     ];
 

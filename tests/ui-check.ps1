@@ -1005,7 +1005,7 @@ $process.CloseMainWindow() | Out-Null
 if (-not $process.WaitForExit(15000)) { throw 'The window does not close when nothing is running.' }
 
 # The command line, with a tweak that Windows does not have on by itself. Here because only one KASPAR may run at a time.
-function Run-Command([string] $arguments, [int] $expected) {
+function Run-Command([string] $arguments, [int[]] $expected) {
     $file = Join-Path $env:TEMP 'kaspar-output.txt'
     $command = Start-Process $App $arguments -PassThru -RedirectStandardOutput $file
     # Read now, or the exit code is not there after the end.
@@ -1013,7 +1013,7 @@ function Run-Command([string] $arguments, [int] $expected) {
     if (-not $command.WaitForExit(300000)) { $command.Kill(); throw "KASPAR.exe $arguments does not end." }
     $text = Get-Content $file -Raw
     Write-Host "KASPAR.exe $arguments -> $($command.ExitCode)`n$text"
-    if ($command.ExitCode -ne $expected) { throw "Expected exit code $expected." }
+    if ($command.ExitCode -notin $expected) { throw "Expected exit code $expected." }
     $text
 }
 # The security check only looks. The exit code is 1 because of the extension, which does not come from the store.
@@ -1026,6 +1026,14 @@ if ($text -notmatch '(?m)^  OK +Start of programs: ') { throw 'The security chec
 if ($text -match '(?m)^  UNKNOWN ') { throw 'Something could not be checked.' }
 if ((Get-ItemProperty $extensions).'987' -notlike 'kasparcheck;*') { throw 'The security check changed something.' }
 Remove-ItemProperty $extensions '987'
+# What is found depends on the machine, so this only checks that every part answers and that the exit code fits.
+$text = Run-Command '--health' 0, 1
+foreach ($part in 'Drives', 'Free space', 'Encryption', 'Crashes of the last 30 days') {
+    if ($text -notmatch "(?m)^$part\r?$") { throw "The health check says nothing about: $part" }
+}
+if ($text -notmatch '(?m)^  (OK|Note|PROBLEM) +C: .+ free of ') { throw 'The health check does not show the free space.' }
+if ($text -match '(?m)^  UNKNOWN ') { throw 'The health check could not check something.' }
+Run-Command '--health' ([int] ($text -match '(?m)^  PROBLEM ')) | Out-Null
 $commandProfile = Join-Path $env:TEMP 'kaspar-command.json'
 '{"format":"kaspar-profile","version":1,"tweaks":["detailedsd"]}' | Set-Content $commandProfile
 Run-Command "--apply `"$commandProfile`"" 0 | Out-Null
@@ -1131,6 +1139,15 @@ if ($text -notlike '*Recycle Bin: left out, add --all*') { throw 'The command li
 if (Test-Path $oldFile) { throw 'The command line did not delete the old temporary file.' }
 if (-not (Test-Path $newFile)) { throw 'The command line deleted the new temporary file too.' }
 if (-not (Test-Path $browserCache)) { throw 'The command line deleted a browser cache nobody asked for.' }
+# A waiting print job is gone after the repair. A wrong name starts nothing, also not the right one next to it.
+Set-Service Spooler -StartupType Manual
+$printJob = Join-Path $env:SystemRoot 'System32\spool\PRINTERS\99998.SPL'
+Set-Content $printJob 'x'
+if ((Run-Command '--fix printer prnter' 2) -notlike '*prnter: KASPAR does not know*') { throw 'The command line does not say which problem is unknown.' }
+if (-not (Test-Path $printJob)) { throw 'The command line repaired something despite a wrong name.' }
+if ((Run-Command '--fix printer' 0) -notlike '*repaired Printer does not print*') { throw 'The command line does not say what it repaired.' }
+if (Test-Path $printJob) { throw 'The command line did not empty the print queue.' }
+Set-Service Spooler -StartupType $startBefore
 # --update-programs is not run, because it would update everything on this machine. Only wrong use, which starts nothing.
 Run-Command '--update-programs jq' 2 | Out-Null
 # A backup with a tweak in it. The drivers are not put back, and the programs are known ones that must not be installed.

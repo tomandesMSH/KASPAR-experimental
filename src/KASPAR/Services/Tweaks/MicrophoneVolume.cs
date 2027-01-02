@@ -91,12 +91,15 @@ internal static partial class MicrophoneVolume
         var (levelId, mutedId) = StoreIds(mic);
         var level = mic.Level;
         var muted = mic.Muted;
-        // Running the tweak twice must not replace the user's own volume with the 100% of the first run.
-        if (level < 0.995f || muted || originals.Find(levelId) is null)
+        // Running the tweak twice must not replace the user's own volume with the 100% of the first run,
+        // also if the microphone was only muted since, for example with the key of a laptop.
+        var saved = originals.Find(levelId);
+        if (level < 0.995f || muted || saved is null)
         {
             originals.Save(new Dictionary<string, SavedValue?>
             {
-                [levelId] = new(null, level.ToString("R", CultureInfo.InvariantCulture)),
+                [levelId] = level >= 0.995f && saved is not null
+                    ? saved : new(null, level.ToString("R", CultureInfo.InvariantCulture)),
                 [mutedId] = new(muted ? 1 : 0, null),
             });
         }

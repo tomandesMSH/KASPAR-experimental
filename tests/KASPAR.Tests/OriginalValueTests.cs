@@ -315,6 +315,19 @@ public sealed class OriginalValueTests : IDisposable
     }
 
     [Fact]
+    public void Muting_the_microphone_between_two_runs_does_not_lose_its_earlier_volume()
+    {
+        var mic = new FakeMicrophone("a") { Level = 0.42f };
+        var mics = new FakeMicrophones(mic);
+        MicrophoneVolume.Apply(mics, Store());
+        mic.Muted = true;
+        MicrophoneVolume.Apply(mics, Store());
+
+        MicrophoneVolume.Revert(mics, Store());
+        Assert.Equal((0.42f, true), (mic.Level, mic.Muted));
+    }
+
+    [Fact]
     public void Microphone_for_calls_is_changed_and_put_back_too()
     {
         var desk = new FakeMicrophone("{0.0.1}.{desk}") { Level = 0.3f };
