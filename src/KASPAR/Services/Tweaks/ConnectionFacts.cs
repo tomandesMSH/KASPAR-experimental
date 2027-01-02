@@ -88,14 +88,14 @@ internal sealed record ConnectionFacts(
         var reachesIpv6 = hasIpv6 ? ReachesAnyAsync(Ipv6.Select(a => new IPEndPoint(a, 443))) : Task.FromResult(false);
         var servers = adapters.SelectMany(a => a.DnsServers).Distinct().ToDictionary(s => s, AnswersAsync);
         var names = FindsAsync(SecureSite.Host);
-        var plain = AskAsync(PlainSite, PlainText, useProxy: true, Patience);
-        var secure = AskAsync(SecureSite, null, useProxy: true, Patience);
+        var plain = AskTwiceAsync(PlainSite, PlainText, useProxy: true, Patience);
+        var secure = AskTwiceAsync(SecureSite, null, useProxy: true, Patience);
         var proxy = FindProxy(SecureSite);
 
         await Task.WhenAll(routers.Values.Cast<Task>().Concat(servers.Values).Concat([internet, reaches, reachesIpv6, names, plain, secure]))
             .ConfigureAwait(false);
         var withoutProxy = proxy is not null && secure.Result.Answer != WebAnswer.Works
-            && (await AskAsync(SecureSite, null, useProxy: false, Patience).ConfigureAwait(false)).Answer == WebAnswer.Works;
+            && (await AskTwiceAsync(SecureSite, null, useProxy: false, Patience).ConfigureAwait(false)).Answer == WebAnswer.Works;
         return new(adapters, routers.ToDictionary(r => r.Key, r => r.Value.Result),
             // Some networks let only one of them through.
             internet.Result.MaxBy(p => p.Times.Count)!,
@@ -246,6 +246,12 @@ internal sealed record ConnectionFacts(
             return null; // the script that decides about it cannot be read
         }
     }
+
+    /// <summary>A website that is silent once is not blocked; it may only be busy.</summary>
+    internal static async Task<WebReply> AskTwiceAsync(Uri site, string? expected, bool useProxy, TimeSpan patience) =>
+        await AskAsync(site, expected, useProxy, patience).ConfigureAwait(false) is { Answer: not WebAnswer.None } reply
+            ? reply
+            : await AskAsync(site, expected, useProxy, patience).ConfigureAwait(false);
 
     /// <param name="expected">What the site says, or null if every answer with its certificate is fine.</param>
     internal static async Task<WebReply> AskAsync(Uri site, string? expected, bool useProxy, TimeSpan patience)
