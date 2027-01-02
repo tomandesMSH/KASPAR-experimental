@@ -32,6 +32,18 @@ public sealed class DiskCleanupTests : IDisposable
     }
 
     [Fact]
+    public void Deletes_only_the_files_with_the_right_names()
+    {
+        var icons = Create("Temp/iconcache_32.db", 100, daysOld: 3);
+        var other = Create("Temp/settings.db", 100, daysOld: 3);
+
+        Assert.Equal(new CleanupResult(100, 0), DiskCleanup.Clean([new(Folder)], Yesterday, only: n => n.StartsWith("iconcache_")));
+
+        Assert.False(File.Exists(icons));
+        Assert.True(File.Exists(other));
+    }
+
+    [Fact]
     public void Measures_and_deletes_only_old_files()
     {
         var old = Create("Temp/old.tmp", 1000, daysOld: 3);

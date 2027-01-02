@@ -364,7 +364,8 @@ internal static class TweakLibrary
         RestartExplorer();
     }
 
-    internal static void RestartExplorer()
+    /// <param name="whileClosed">Runs after Explorer was closed. Windows may start it again at any moment.</param>
+    internal static void RestartExplorer(Action? whileClosed)
     {
         var oldShell = ShellProcessId();
         // Without the session it would also close the desktop of other users who are signed in.
@@ -381,6 +382,20 @@ internal static class TweakLibrary
             }
         }
 
+        try
+        {
+            whileClosed?.Invoke();
+        }
+        finally
+        {
+            WaitForShell(oldShell); // without it there is no taskbar
+        }
+    }
+
+    internal static void RestartExplorer() => RestartExplorer(null);
+
+    private static void WaitForShell(uint oldShell)
+    {
         // Windows normally brings the taskbar back by itself, and starting explorer.exe on top of that opens a
         // File Explorer window. Start it only if no new shell shows up.
         for (var i = 0; i < 16; i++)
