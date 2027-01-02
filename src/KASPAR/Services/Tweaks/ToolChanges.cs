@@ -7,7 +7,7 @@ namespace KASPAR.Services.Tweaks;
 /// <summary>
 /// The changes made with the tools that KASPAR knows how to take back, so they can be undone together with the tweaks: services
 /// and telemetry tasks that are off, paused updates, the version Windows stays on, the region, the DNS servers, the power plan, what may wake the
-/// PC, Windows features, and the switches for startup apps, app permissions and right-click menu items. Each is listed only
+/// PC, Windows features, programs that may not go online, and the switches for startup apps, app permissions and right-click menu items. Each is listed only
 /// while it is still in place.
 /// </summary>
 internal static class ToolChanges
@@ -104,6 +104,9 @@ internal static class ToolChanges
                     throw new NotVisibleYetException("Restart Explorer or sign in again to see it.");
                 }
             })));
+
+        changes.AddRange(BlockedPrograms.List(registry).Select(p => Change(
+            "internet-" + p.Path, $"Block Internet Access: {p.Path}", "Allowed", () => BlockedPrograms.Allow(p.Path, registry, run))));
 
         changes.AddRange(Power(originals, system));
         changes.AddRange(OrNothing(() => OptionalFeatures.Changed(originals, system.Features)).Select(f => Change(

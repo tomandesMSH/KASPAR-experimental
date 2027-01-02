@@ -64,6 +64,19 @@ public sealed class ToolChangesTests : IDisposable
                 () => throw new NotSupportedException(), (_, _) => { }, () => throw new NotSupportedException(), (_, _) => false)));
     }
 
+    [Fact]
+    public void Blocked_programs_can_go_online_again()
+    {
+        var firewall = new FakeFirewall(_registry);
+        BlockedPrograms.Block(@"C:\a\game.exe", _registry, firewall.Run);
+        BlockedPrograms.Block(@"C:\b\game.exe", _registry, firewall.Run);
+
+        var changes = ToolChanges.Find(_registry, Originals, () => [], SetDns, () => [], firewall.Run, Tasks.Folder, _system);
+        Assert.Equal([@"Block Internet Access: C:\a\game.exe", @"Block Internet Access: C:\b\game.exe"], changes.Select(c => c.Name));
+        changes[0].Revert!();
+        Assert.Equal([@"C:\b\game.exe"], BlockedPrograms.List(_registry).Select(p => p.Path));
+    }
+
     // ─── Power, waking up, features and updates ─────────────────────────────
 
     /// <summary>Stands in for powrprof.dll and DISM.</summary>
