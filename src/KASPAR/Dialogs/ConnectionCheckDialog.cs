@@ -61,21 +61,7 @@ internal static class ConnectionCheckDialog
             {
                 report = await Task.Run(ConnectionCheck.Read);
                 intro.Text = before + report.Summary;
-                foreach (var part in report.Parts)
-                {
-                    list.Children.Add(new TextBlock
-                    {
-                        Text = part.Title,
-                        FontSize = 16,
-                        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 8, 0, 0),
-                    });
-                    foreach (var finding in part.Findings)
-                    {
-                        list.Children.Add(Row(finding.Level == SecurityLevel.Problem ? $"\u26A0 {finding.Name}" : finding.Name, finding.Detail));
-                    }
-                }
+                AddParts(list, report.Parts);
                 help.Content = report.Help == ConnectionHelp.SignIn ? "Open the sign-in page" : "Get a new address";
                 help.Visibility = report.Help == ConnectionHelp.None ? Visibility.Collapsed : Visibility.Visible;
             }
@@ -147,5 +133,24 @@ internal static class ConnectionCheckDialog
         // The history has to know how a new address ended, also if the dialog was closed before.
         await running;
         return result;
+    }
+
+    internal static void AddParts(StackPanel list, IReadOnlyList<SecurityPart> parts)
+    {
+        foreach (var part in parts)
+        {
+            list.Children.Add(new TextBlock
+            {
+                Text = part.Title,
+                FontSize = 16,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 8, 0, 0),
+            });
+            foreach (var finding in part.Findings)
+            {
+                list.Children.Add(Row(finding.Level == SecurityLevel.Problem ? $"\u26A0 {finding.Name}" : finding.Name, finding.Detail));
+            }
+        }
     }
 }

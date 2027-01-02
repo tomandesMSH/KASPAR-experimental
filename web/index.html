@@ -609,7 +609,7 @@
   <section class="block" id="tweaks">
     <div class="wrap">
       <div class="section-head">
-        <h2>71 tweaks, nothing hidden</h2>
+        <h2>72 tweaks, nothing hidden</h2>
         <p class="lede">Each one writes values Windows already reads. Pick a tweak to see exactly what it changes and what Revert puts back.</p>
       </div>
       <div class="explorer">
@@ -861,6 +861,8 @@ const CATALOG = [
       name: "Right-click menu items", desc: "Lists what other programs added to the right-click menu of files, folders and the desktop, and hides or shows each one.", tag: "Safe", docs: null, note: "Nothing is deleted, so you can show an entry again at any time. Uses the Blocked list of Windows for your account, or LegacyDisable on a plain command. Entries of Windows itself and those for single file types are not listed." },
   ]},
   { app: "System & Performance", name: "System and performance", open: false, items: [
+    { id: "slowpc", app: "Slow PC Check", appDesc: "Finds out what makes the PC slow right now", interactive: true,
+      name: "Slow PC check", desc: "Measures for a few seconds and says what slows the PC down and what helps: a busy program, full memory, a busy, full or failing drive, a processor that is too hot, or a driver that does not work right. Also explains parts of Windows that are often busy.", tag: "Safe", docs: null, note: "Changes nothing and ends no program. It only sees what happens while it measures, so use it while the PC is slow. It does not look at the graphics card." },
     { id: "powerplan", app: "Power Plan Manager", appDesc: "Switch to high-performance or battery saver anytime", interactive: true,
       name: "Power plan manager", desc: "Create, switch and delete power plans, like high performance or battery saver, or bring back one that Windows is missing.", tag: "Safe", docs: "powerplan", note: "Calls powrprof.dll directly to duplicate, rename, activate, delete or restore a scheme." },
     { id: "sleepbattery", app: "Sleep & Battery", appDesc: "Why the PC wakes up or stays awake, and battery wear", interactive: true,
