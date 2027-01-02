@@ -8,8 +8,8 @@ namespace KASPAR.Services;
 
 /// <summary>
 /// Turns the tweaks of a profile on or off, makes and restores backups, checks the security and the condition,
-/// repairs common problems, deletes leftover files, updates programs, uninstalls apps, turns Windows features on or off
-/// and pauses Windows Update without a window,
+/// repairs common problems, deletes leftover files, updates programs, uninstalls apps, turns Windows features and
+/// startup apps on or off and pauses Windows Update without a window,
 /// for scripts that set up or look after a PC.
 /// A profile holds known ids only, so this can do nothing the window could not do.
 /// </summary>
@@ -22,7 +22,8 @@ internal sealed class CommandLine(
     Func<IReadOnlyList<CleanupArea>> cleanupAreas, Func<IReadOnlyList<ProgramUpdate>> findUpdates, Func<ProgramUpdate, bool> update,
     Func<IReadOnlyList<SecurityPart>> checkHealth, IReadOnlyList<Repair> repairs,
     Func<IReadOnlyList<AppPackage>> findApps, Action<AppPackage, bool> uninstall,
-    Func<IReadOnlyList<FeatureState>> findFeatures, Func<OptionalFeature, bool, Action<int>, bool> setFeature)
+    Func<IReadOnlyList<FeatureState>> findFeatures, Func<OptionalFeature, bool, Action<int>, bool> setFeature,
+    Func<IReadOnlyList<StartupApp>> findStartupApps, Action<StartupApp, bool> setStartupApp)
 {
     /// <summary>Exit codes. A tweak that this PC does not have is no failure, so one profile fits different PCs.</summary>
     public const int Done = 0, SomeFailed = 1, NotStarted = 2;
@@ -71,6 +72,13 @@ internal sealed class CommandLine(
                                          Turns these on. Some are downloaded from Microsoft
         KASPAR.exe --features off <feature> ...
                                          Turns these off
+        KASPAR.exe --startup             Lists the programs that start with Windows, with their state, and changes
+                                         nothing. Without administrator rights scheduled tasks can be missing
+        KASPAR.exe --startup off <name> ...
+                                         These no longer start with Windows. Put a name with spaces in quotes.
+                                         Names that are not in the list are skipped
+        KASPAR.exe --startup on <name> ...
+                                         These start with Windows again
         KASPAR.exe --updates             Shows whether Windows Update is paused and whether Windows stays on a
                                          version, and changes nothing
         KASPAR.exe --updates pause <days>
@@ -87,8 +95,8 @@ internal sealed class CommandLine(
     private static readonly string[] Commands =
     [
         "--apply", "--revert", "--revert-all", "--reapply", "--export", "--backup", "--restore", "--check",
-        "--health", "--fix", "--clean", "--update-programs", "--uninstall-apps", "--features", "--updates",
-        "--list", "--help",
+        "--health", "--fix", "--clean", "--update-programs", "--uninstall-apps", "--features", "--startup",
+        "--updates", "--list", "--help",
     ];
 
     private const string All = "--all", Everyone = "--everyone", OftenRemoved = "often-removed";
@@ -102,7 +110,7 @@ internal sealed class CommandLine(
     // The names of the tools in the window, for the history.
     private const string BackupTool = "Back Up for Reinstall", CleanupTool = "Free Up Space", UpdateTool = "Update Programs",
         RepairTool = "Fix Problems", AppsTool = "Uninstall Apps", UpdatesTool = "Windows Updates",
-        FeaturesTool = "Windows Features";
+        FeaturesTool = "Windows Features", StartupTool = "Startup Apps";
 
     /// <summary>False for anything unknown, such as the arguments of the updater; the window opens then as always.</summary>
     public static bool IsCommand(IReadOnlyList<string> args) =>
@@ -118,12 +126,14 @@ internal sealed class CommandLine(
             () => OriginalValueStore.Default, FindObstacle, ToolChanges.Find, ToolSettings.All,
             () => PcBackup.ToSave(new SystemRegistry()), PcBackup.ToRestore, CheckSecurity,
             DiskCleanup.Areas, Winget.FindUpdates, Winget.Update, PcHealth.Read, Repairs.All,
-            // Listing them does not ask for an obstacle first, and the apps of another account would be misleading.
-            () => FindUserObstacle() is { } obstacle
-                ? throw new InvalidOperationException(obstacle) : AppPackages.ListAsync().GetAwaiter().GetResult(),
+            () => OfThisUser(() => AppPackages.ListAsync().GetAwaiter().GetResult()),
             (app, everyone) => (everyone ? AppPackages.RemoveForEveryoneAsync(app) : AppPackages.RemoveAsync(app)).GetAwaiter().GetResult(),
-            OptionalFeatures.List, OptionalFeatures.Set).Execute(args);
+            OptionalFeatures.List, OptionalFeatures.Set, () => OfThisUser(StartupApps.List), StartupApps.SetEnabled).Execute(args);
     }
+
+    /// <summary>Listing does not ask for an obstacle first, and the apps of another account would be misleading.</summary>
+    private static T OfThisUser<T>(Func<T> list) =>
+        FindUserObstacle() is { } obstacle ? throw new InvalidOperationException(obstacle) : list();
 
     internal int Execute(IReadOnlyList<string> args)
     {
@@ -174,6 +184,10 @@ internal sealed class CommandLine(
                     return ListFeatures();
                 case ("--features", > 2) when Is(args[1], "on") || Is(args[1], "off"):
                     return ChangeFeatures(Is(args[1], "on"), args.Skip(2).ToList());
+                case ("--startup", 1):
+                    return ListStartupApps();
+                case ("--startup", > 2) when Is(args[1], "on") || Is(args[1], "off"):
+                    return ChangeStartupApps(Is(args[1], "on"), args.Skip(2).ToList());
                 case ("--updates", 1):
                     return ShowUpdates();
                 case ("--updates", 3) when Is(args[1], "pause") && DaysOf(args[2]) is { } days:
@@ -715,6 +729,72 @@ internal sealed class CommandLine(
         catch (Exception ex)
         {
             output.WriteLine(ex.Message);
+            return null;
+        }
+    }
+
+    // ─── Startup apps ───────────────────────────────────────────────────────
+
+    /// <summary>Only reads, like <see cref="Check"/>.</summary>
+    private int ListStartupApps()
+    {
+        if (FindStartupApps() is not { } apps)
+        {
+            return NotStarted;
+        }
+        foreach (var app in apps)
+        {
+            output.WriteLine($"{(app.Enabled ? "On" : "Off"),-4} {OnOneLine(app.Name),-40} {OnOneLine(app.Command)}");
+        }
+        output.WriteLine($"{apps.Count(a => a.Enabled)} of {apps.Count} program(s) start with Windows.");
+        return Done;
+    }
+
+    private int ChangeStartupApps(bool on, List<string> arguments)
+    {
+        var names = arguments.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (names.Any(n => n.Length == 0 || n.StartsWith("--", StringComparison.Ordinal)))
+        {
+            output.WriteLine("Only names can follow. --startup alone lists them.");
+            return NotStarted;
+        }
+        if (IsBlocked() || FindStartupApps() is not { } present)
+        {
+            return NotStarted;
+        }
+
+        var (word, parts) = (on ? "on" : "off", new List<BackupPart>());
+        foreach (var name in names)
+        {
+            // The same program can be there twice, for this account and for all.
+            var found = present.Where(a => Is(OnOneLine(a.Name), name)).ToList();
+            if (found.Count == 0)
+            {
+                output.WriteLine($"{OnOneLine(name)}: skipped, not in the list of startup apps");
+            }
+            else if (found.All(a => a.Enabled == on))
+            {
+                output.WriteLine($"{OnOneLine(name)}: already {word}");
+            }
+            parts.AddRange(found.Where(a => a.Enabled != on).Select(a => new BackupPart(OnOneLine(a.Name), "", true, (_, _) =>
+            {
+                setStartupApp(a, on);
+                return new BackupOutcome($"turned {word} {OnOneLine(a.Name)}");
+            })));
+        }
+        return RunParts(parts, all: false, "", StartupTool, "Run").Failed == 0 ? Done : SomeFailed;
+    }
+
+    /// <summary>Null if Windows does not tell; the reason is written then.</summary>
+    private IReadOnlyList<StartupApp>? FindStartupApps()
+    {
+        try
+        {
+            return findStartupApps();
+        }
+        catch (Exception ex)
+        {
+            output.WriteLine($"Could not read the startup apps: {ex.Message}");
             return null;
         }
     }

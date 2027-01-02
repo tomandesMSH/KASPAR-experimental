@@ -31,6 +31,8 @@ internal static partial class PcBackup
     private const string PowerPlansFolder = "Power plans";
     private const string ActivePlanFile = "active.txt";
     private const string FeaturesFile = "Windows features.txt";
+    private const string NetworkDrivesFile = "Network drives.txt";
+    private const string StartupFile = "Startup apps that are off.txt";
     private const string ProgramsFile = "Programs.txt";
     private const string WingetFile = "winget.json";
     private const string RecoveryKeysFile = "BitLocker recovery keys.txt";
@@ -56,6 +58,10 @@ internal static partial class PcBackup
             (folder, _) => SavePowerPlans(folder, PowerPlanManager.List(), RunTool)),
         new("Windows features", "Which optional parts are on, such as .NET Framework 3.5 or WSL. Unsafe ones are left out", true,
             (folder, _) => SaveFeatures(folder, OptionalFeatures.List())),
+        new("Network drives", "Folders of a NAS or another PC that have a drive letter here. Without their passwords", true,
+            (folder, _) => SaveNetworkDrives(folder, registry)),
+        new("Startup apps", "Which programs do not start with Windows because they were turned off", true,
+            (folder, _) => SaveStartupApps(folder, StartupApps.List())),
         new("Wi-Fi networks and passwords", "Not encrypted: anyone who can open the folder can read the passwords", false,
             (folder, _) => SaveWifi(folder, RunTool)),
         new("BitLocker recovery keys", "Open encrypted drives if Windows asks for a key. Anyone who can open the folder can read them", false,
@@ -81,6 +87,11 @@ internal static partial class PcBackup
             parts.Add(new("Power plans", $"Adds {plans.Count} power plan(s) and switches to the one that was in use", true,
                 (f, _) => RestorePowerPlans(f, PowerPlanManager.List(), RunTool, PowerPlanManager.Switch)));
         }
+        if (SavedNetworkDrives(folder) is { Count: > 0 } drives)
+        {
+            parts.Add(new("Network drives", $"Adds {string.Join(", ", drives.Select(d => $"{d.Letter} ({d.Path})"))}", true,
+                (f, _) => RestoreNetworkDrives(f, new SystemRegistry(), Environment.GetLogicalDrives())));
+        }
         // After Wi-Fi, because both need the internet. The features first, because some programs need them.
         if (SavedFeatures(folder) is { Count: > 0 } features)
         {
@@ -92,6 +103,12 @@ internal static partial class PcBackup
         {
             parts.Add(new("Programs", $"Downloads and installs the newest version of {programs.Count} program(s) with winget. Can take a long time", false,
                 (_, log) => Winget.Install(programs, Winget.FindTool(), RunTool, log)));
+        }
+        // After the programs, because each of them adds itself when it is installed.
+        if (SavedStartupApps(folder) is { Count: > 0 } startup)
+        {
+            parts.Add(new("Startup apps", $"Turns off again up to {startup.Count} program(s) that start with Windows. Install your programs first", true,
+                (f, _) => RestoreStartupApps(f, StartupApps.List(), app => StartupApps.SetEnabled(app, false))));
         }
         if (ReadProfile(folder) is { } profile)
         {
@@ -313,15 +330,8 @@ internal static partial class PcBackup
     /// <summary>Only the features KASPAR knows, because their ids become part of a command line.</summary>
     private static IReadOnlyList<OptionalFeature> SavedFeatures(string folder)
     {
-        try
-        {
-            var ids = File.ReadAllLines(Path.Combine(folder, FeaturesFile)).Select(line => line.Split(' ')[0]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return OptionalFeatures.Known.Where(f => !f.IsUnsafe && ids.Contains(f.Id)).ToList();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return [];
-        }
+        var ids = ReadLines(Path.Combine(folder, FeaturesFile)).Select(line => line.Split(' ')[0]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return OptionalFeatures.Known.Where(f => !f.IsUnsafe && ids.Contains(f.Id)).ToList();
     }
 
     /// <summary>Only turns features on. One that is on here but was not in the backup may be new in this Windows.</summary>
@@ -374,6 +384,117 @@ internal static partial class PcBackup
                 log($"{percent}%");
             }
         };
+    }
+
+    // ─── Network drives ─────────────────────────────────────────────────────
+
+    internal static BackupOutcome SaveNetworkDrives(string folder, IRegistry registry)
+    {
+        var (drives, others) = NetworkDrives.Read(registry);
+        if (drives.Count > 0)
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllLines(Path.Combine(folder, NetworkDrivesFile), drives.Select(NetworkDrives.Format));
+        }
+        return new BackupOutcome($"{drives.Count} network drive(s) saved"
+            + (others.Count > 0 ? $", without {string.Join(", ", others)}, which KASPAR cannot add again" : ""));
+    }
+
+    private static IReadOnlyList<NetworkDrive> SavedNetworkDrives(string folder) =>
+        ReadLines(Path.Combine(folder, NetworkDrivesFile)).Select(NetworkDrives.Parse).OfType<NetworkDrive>().DistinctBy(d => d.Letter).ToList();
+
+    /// <param name="used">The drives of this PC, like C:\</param>
+    internal static BackupOutcome RestoreNetworkDrives(string folder, IRegistry registry, IReadOnlyList<string> used)
+    {
+        var (present, others) = NetworkDrives.Read(registry);
+        int added = 0, alreadyThere = 0;
+        List<string> failed = [];
+        foreach (var drive in SavedNetworkDrives(folder))
+        {
+            if (present.Any(p => p.Letter == drive.Letter && p.Path.Equals(drive.Path, StringComparison.OrdinalIgnoreCase)))
+            {
+                alreadyThere++;
+            }
+            else if (others.Concat(present.Select(p => p.Letter)).Concat(used.Select(u => u.TrimEnd('\\')))
+                .Contains(drive.Letter, StringComparer.OrdinalIgnoreCase))
+            {
+                failed.Add($"{drive.Path}, because {drive.Letter} is another drive now");
+            }
+            else
+            {
+                NetworkDrives.Add(registry, drive);
+                added++;
+            }
+        }
+        var done = $"{added} network drive(s) added" + (alreadyThere > 0 ? $", {alreadyThere} already there" : "")
+            + (added > 0 ? ". Sign out and in again to see them. Windows may ask for the password when you open one" : "");
+        return failed.Count == 0
+            ? new BackupOutcome(done)
+            : throw new InvalidOperationException($"could not add {string.Join("; ", failed)}; {done}");
+    }
+
+    // ─── Startup apps ───────────────────────────────────────────────────────
+
+    /// <summary>One line for each program that is off. The ones that are on turn themselves on again when they are installed.</summary>
+    internal static BackupOutcome SaveStartupApps(string folder, IReadOnlyList<StartupApp> apps)
+    {
+        // Two entries can share a name, for example one for all accounts. If one of them is on, the name says nothing.
+        var off = apps.GroupBy(StartupApps.LastingId, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.All(a => !a.Enabled) && !g.Key.Any(char.IsControl))
+            .Select(g => g.Key).ToList();
+        if (off.Count > 0)
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllLines(Path.Combine(folder, StartupFile), off);
+        }
+        return new BackupOutcome($"{off.Count} startup app(s) that are off saved");
+    }
+
+    private static IReadOnlyList<string> SavedStartupApps(string folder) =>
+        ReadLines(Path.Combine(folder, StartupFile)).Where(l => l.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>Only turns programs off that this PC has, so nothing from the file ends up in a command line.</summary>
+    internal static BackupOutcome RestoreStartupApps(string folder, IReadOnlyList<StartupApp> present, Action<StartupApp> turnOff)
+    {
+        var saved = SavedStartupApps(folder);
+        int changed = 0, alreadyOff = 0;
+        List<string> failed = [];
+        foreach (var app in present.Where(a => saved.Contains(StartupApps.LastingId(a), StringComparer.OrdinalIgnoreCase)))
+        {
+            if (!app.Enabled)
+            {
+                alreadyOff++;
+                continue;
+            }
+            try
+            {
+                turnOff(app);
+                changed++;
+            }
+            catch (Exception ex)
+            {
+                failed.Add($"{app.Name}: {ex.Message}");
+            }
+        }
+        var missing = saved.Except(present.Select(StartupApps.LastingId), StringComparer.OrdinalIgnoreCase).Count();
+        var done = $"{changed} startup app(s) turned off" + (alreadyOff > 0 ? $", {alreadyOff} already off" : "")
+            + (missing > 0 ? $", {missing} not on this PC. Restore them once more when your programs are installed" : "");
+        return failed.Count == 0
+            ? new BackupOutcome(done)
+            : throw new InvalidOperationException($"could not turn off {string.Join("; ", failed)}; {done}");
+    }
+
+    /// <summary>None if there is no such file or it cannot be read.</summary>
+    private static string[] ReadLines(string file)
+    {
+        try
+        {
+            return File.ReadAllLines(file);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
     }
 
     // ─── BitLocker ──────────────────────────────────────────────────────────

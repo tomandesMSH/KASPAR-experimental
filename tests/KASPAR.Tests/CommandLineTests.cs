@@ -1,6 +1,7 @@
 using KASPAR.Models;
 using KASPAR.Services;
 using KASPAR.Services.Tweaks;
+using Microsoft.Win32;
 using Xunit;
 
 namespace KASPAR.Tests;
@@ -26,6 +27,8 @@ public sealed class CommandLineTests : IDisposable
     private Action<AppPackage, bool> _uninstall = (_, _) => { };
     private Func<IReadOnlyList<FeatureState>> _findFeatures = () => [];
     private Func<OptionalFeature, bool, Action<int>, bool> _setFeature = (_, _, _) => false;
+    private Func<IReadOnlyList<StartupApp>> _findStartupApps = () => [];
+    private Action<StartupApp, bool> _setStartupApp = (_, _) => { };
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
@@ -53,7 +56,8 @@ public sealed class CommandLineTests : IDisposable
         () => _toolChanges, _toolSettings, () => _parts, _ => _parts, () => _security,
         () => _areas, () => _findUpdates(), u => _update(u), () => _health, _repairs,
         () => _findApps(), (app, everyone) => _uninstall(app, everyone),
-        () => _findFeatures(), (feature, on, percent) => _setFeature(feature, on, percent)).Execute(args);
+        () => _findFeatures(), (feature, on, percent) => _setFeature(feature, on, percent),
+        () => _findStartupApps(), (app, on) => _setStartupApp(app, on)).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -859,6 +863,65 @@ public sealed class CommandLineTests : IDisposable
         Assert.Empty(History.Entries);
     }
 
+    // ─── Startup apps ───────────────────────────────────────────────────────
+
+    private static StartupApp Startup(string name, bool enabled, RegistryHive hive = RegistryHive.CurrentUser) =>
+        new(name, $"{name}.exe", enabled, hive, @"Approved\Run", name);
+
+    [Fact]
+    public void Startup_apps_are_listed_while_KASPAR_is_open()
+    {
+        _obstacle = "KASPAR is open.";
+        _findStartupApps = () => [Startup("Steam", true), Startup("Two\nlines", false)];
+        Assert.Equal(CommandLine.Done, Run("--startup"));
+        Assert.Matches(@"On +Steam +Steam\.exe\r?\nOff +Two lines +Two lines\.exe\r?\n1 of 2 program", _output.ToString());
+        Assert.Empty(History.Entries);
+    }
+
+    [Fact]
+    public void Only_the_named_startup_apps_change()
+    {
+        List<(string, RegistryHive, bool)> changed = [];
+        _findStartupApps = () =>
+        [
+            Startup("My Chat", true), Startup("My Chat", true, RegistryHive.LocalMachine), Startup("Steam", false), Startup("Other", true),
+        ];
+        _setStartupApp = (app, on) => changed.Add((app.Name, app.Hive, on));
+
+        Assert.Equal(CommandLine.Done, Run("--startup", "OFF", "my chat", "Steam", "Gone", "My Chat"));
+
+        Assert.Equal([("My Chat", RegistryHive.CurrentUser, false), ("My Chat", RegistryHive.LocalMachine, false)], changed);
+        Assert.Contains("Steam: already off", _output.ToString());
+        Assert.Contains("Gone: skipped, not in the list", _output.ToString());
+        Assert.Contains("turned off My Chat", _output.ToString());
+        Assert.Equal(["Startup Apps"], History.Entries.Select(e => e.Name));
+    }
+
+    [Fact]
+    public void A_startup_app_that_cannot_be_changed_does_not_stop_the_others_but_shows_in_the_exit_code()
+    {
+        _findStartupApps = () => [Startup("bad", false), Startup("good", false)];
+        _setStartupApp = (app, _) => { if (app.Name == "bad") throw new InvalidOperationException("no luck"); };
+        Assert.Equal(CommandLine.SomeFailed, Run("--startup", "on", "bad", "good"));
+        Assert.Contains("failed: no luck", _output.ToString());
+        Assert.Contains("turned on good", _output.ToString());
+    }
+
+    [Fact]
+    public void An_obstacle_or_a_missing_list_changes_no_startup_app()
+    {
+        _findStartupApps = () => [Startup("Steam", true)];
+        _setStartupApp = (_, _) => Assert.Fail("It must not be changed.");
+        _obstacle = "KASPAR is open.";
+        Assert.Equal(CommandLine.NotStarted, Run("--startup", "off", "Steam"));
+
+        _obstacle = null;
+        _findStartupApps = () => throw new InvalidOperationException("no access");
+        Assert.Equal(CommandLine.NotStarted, Run("--startup", "off", "Steam"));
+        Assert.Equal(CommandLine.NotStarted, Run("--startup"));
+        Assert.Contains("no access", _output.ToString());
+    }
+
     [Fact]
     public void List_shows_ids_and_states()
     {
@@ -886,6 +949,10 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("--features", "x")]
     [InlineData("--features", "on")]
     [InlineData("--features", "TelnetClient", "on")]
+    [InlineData("--startup", "x")]
+    [InlineData("--startup", "off")]
+    [InlineData("--startup", "off", "")]
+    [InlineData("--startup", "off", "Steam", "--all")]
     [InlineData("--updates", "x")]
     [InlineData("--updates", "pause")]
     [InlineData("--updates", "pause", "0")]
