@@ -658,6 +658,15 @@ public static class ScriptCatalog
                 },
                 new()
                 {
+                    Id = "filesinuse",
+                    Name = "File in Use",
+                    Description = "Shows which program keeps a file, folder or drive open",
+                    Tag = ScriptTag.Moderate,
+                    Dialog = FilesInUseDialog.ShowAsync,
+                    Interactive = true,
+                },
+                new()
+                {
                     Id = "drives",
                     Name = "Drives & BitLocker",
                     Description = "Shows failing or worn drives and your recovery keys",

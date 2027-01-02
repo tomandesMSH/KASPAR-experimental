@@ -8,7 +8,8 @@ namespace KASPAR.Services;
 
 /// <summary>
 /// Turns the tweaks of a profile on or off, makes and restores backups, checks the security and the condition,
-/// looks why the PC is slow or the internet or Windows Update does not work, repairs common problems, deletes leftover files, updates programs,
+/// looks why the PC is slow or the internet or Windows Update does not work, finds and closes the programs that use a file,
+/// repairs common problems, deletes leftover files, updates programs,
 /// uninstalls apps, turns Windows features and startup apps on or off, pauses Windows Update and uninstalls updates without a window,
 /// for scripts that set up or look after a PC.
 /// A profile holds known ids only, so this can do nothing the window could not do.
@@ -25,7 +26,8 @@ internal sealed class CommandLine(
     Func<IReadOnlyList<FeatureState>> findFeatures, Func<OptionalFeature, bool, Action<int>, bool> setFeature,
     Func<IReadOnlyList<StartupApp>> findStartupApps, Action<StartupApp, bool> setStartupApp,
     Func<ConnectionReport> checkConnection, Func<SlowPcReport> checkSpeed,
-    Func<UpdateReport> checkUpdates, Func<InstalledUpdate, Action<int>, bool> uninstallUpdate)
+    Func<UpdateReport> checkUpdates, Func<InstalledUpdate, Action<int>, bool> uninstallUpdate,
+    Func<string, FilesInUseReport> findFileUsers, Func<FileUser, bool> endFileUser)
 {
     /// <summary>Exit codes. A tweak that this PC does not have is no failure, so one profile fits different PCs.</summary>
     public const int Done = 0, SomeFailed = 1, NotStarted = 2;
@@ -61,6 +63,10 @@ internal sealed class CommandLine(
         KASPAR.exe --connection          Shows where the way to the internet ends or loses data: at the adapter,
                                          the router, the provider, the DNS servers or a proxy, and changes
                                          nothing. The exit code is 1 if there is a problem
+        KASPAR.exe --in-use <path>       Shows which programs and services use a file, a folder with everything in
+                                         it, or a drive such as E:, and changes nothing. The exit code is 1 if
+                                         something uses it. With --end after it closes the programs, and ends
+                                         those that stay open, so what is not saved there is lost
         KASPAR.exe --fix <problem> ...   Runs repairs of Fix Problems one after another. Without a problem it
                                          lists the ones it knows
         KASPAR.exe --clean               Deletes what Free Up Space ticks from the start: temporary files and old
@@ -111,11 +117,11 @@ internal sealed class CommandLine(
     private static readonly string[] Commands =
     [
         "--apply", "--revert", "--revert-all", "--reapply", "--export", "--backup", "--restore", "--check",
-        "--health", "--slow", "--connection", "--fix", "--clean", "--update-programs", "--uninstall-apps", "--features", "--startup",
+        "--health", "--slow", "--connection", "--in-use", "--fix", "--clean", "--update-programs", "--uninstall-apps", "--features", "--startup",
         "--updates", "--list", "--help",
     ];
 
-    private const string All = "--all", Everyone = "--everyone", OftenRemoved = "often-removed";
+    private const string All = "--all", Everyone = "--everyone", End = "--end", OftenRemoved = "often-removed";
 
     /// <summary>Three months, the longest pause the window offers. The help names it too.</summary>
     internal const int MaxPauseDays = 92;
@@ -126,7 +132,7 @@ internal sealed class CommandLine(
     // The names of the tools in the window, for the history.
     private const string BackupTool = "Back Up for Reinstall", CleanupTool = "Free Up Space", UpdateTool = "Update Programs",
         RepairTool = "Fix Problems", AppsTool = "Uninstall Apps", UpdatesTool = "Windows Updates",
-        UpdateProblemsTool = "Update Problems",
+        UpdateProblemsTool = "Update Problems", FilesInUseTool = "File in Use",
         FeaturesTool = "Windows Features", StartupTool = "Startup Apps";
 
     /// <summary>False for anything unknown, such as the arguments of the updater; the window opens then as always.</summary>
@@ -146,7 +152,8 @@ internal sealed class CommandLine(
             () => OfThisUser(() => AppPackages.ListAsync().GetAwaiter().GetResult()),
             (app, everyone) => (everyone ? AppPackages.RemoveForEveryoneAsync(app) : AppPackages.RemoveAsync(app)).GetAwaiter().GetResult(),
             OptionalFeatures.List, OptionalFeatures.Set, () => OfThisUser(StartupApps.List), StartupApps.SetEnabled,
-            ConnectionCheck.Read, SlowPcCheck.Read, UpdateCheck.Read, UpdateCheck.Uninstall).Execute(args);
+            ConnectionCheck.Read, SlowPcCheck.Read, UpdateCheck.Read, UpdateCheck.Uninstall,
+            path => FilesInUse.Read(path), user => FilesInUse.Close(user, end: true)).Execute(args);
     }
 
     /// <summary>Listing does not ask for an obstacle first, and the apps of another account would be misleading.</summary>
@@ -174,6 +181,10 @@ internal sealed class CommandLine(
                     return Slow();
                 case ("--connection", 1):
                     return Connection();
+                case ("--in-use", 2) when !args[1].StartsWith("--", StringComparison.Ordinal):
+                    return InUse(args[1], end: false);
+                case ("--in-use", 3) when Is(args[2], End):
+                    return InUse(args[1], end: true);
                 case ("--fix", _):
                     return Fix(args.Skip(1).ToList());
                 case ("--reapply", 1):
@@ -316,6 +327,62 @@ internal sealed class CommandLine(
             return NotStarted;
         }
         return CountProblems(Show(report.Parts), OnOneLine(report.Summary));
+    }
+
+    // ─── Files in use ───────────────────────────────────────────────────────
+
+    /// <param name="end">Also closes the programs that use it. Without this it only reads, like <see cref="Check"/>.</param>
+    private int InUse(string path, bool end)
+    {
+        // "E:" alone is the current folder on that drive for Windows.
+        var full = FullPath(path is [_, ':'] ? path + Path.DirectorySeparatorChar : path);
+        if (end && IsBlocked())
+        {
+            return NotStarted;
+        }
+        output.WriteLine("Asking Windows who uses it. This can take a minute for a large folder...");
+        if (FindFileUsers(full) is not { } report)
+        {
+            return NotStarted;
+        }
+        if (!end || report.Closable.Count == 0)
+        {
+            return report.Users.Count + report.Unreadable == 0 ? Done : SomeFailed;
+        }
+
+        var parts = report.Closable.Select(u =>
+        {
+            var name = OnOneLine(u.FullName);
+            return new BackupPart(name, "", true, (_, _) => endFileUser(u)
+                ? new BackupOutcome($"closed {name}")
+                : throw new InvalidOperationException("It is still open."));
+        }).ToList();
+        var failed = RunParts(parts, all: false, "", FilesInUseTool, "Run").Failed;
+        // Closing one can close others or start them again, so only a second look tells.
+        output.WriteLine("Looking again...");
+        return FindFileUsers(full) is { } left && left.Users.Count + left.Unreadable + failed == 0 ? Done : SomeFailed;
+    }
+
+    /// <summary>Also writes them. Null if Windows does not tell; the reason is written then.</summary>
+    private FilesInUseReport? FindFileUsers(string path)
+    {
+        FilesInUseReport report;
+        try
+        {
+            report = findFileUsers(path);
+        }
+        catch (Exception ex)
+        {
+            output.WriteLine($"Could not find out who uses it: {ex.Message}");
+            return null;
+        }
+        foreach (var user in report.Users)
+        {
+            output.WriteLine($"  {user.Id,-7} {OnOneLine(user.FullName)}: {OnOneLine(user.Uses)}"
+                + (user.Advice is { } advice ? $". {OnOneLine(advice)}" : ""));
+        }
+        output.WriteLine(report.Summary);
+        return report;
     }
 
     private List<SecurityFinding> Show(IReadOnlyList<SecurityPart> parts)

@@ -77,6 +77,9 @@ internal static class AppPackages
         .ThenBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
         .ToList();
 
+    /// <summary>Removing an app takes seconds. Windows sometimes never answers, and nobody could close the window then.</summary>
+    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(5);
+
     /// <summary>Empty stands for the account KASPAR runs as.</summary>
     private static string UserSid => SignedInUser.Other?.Sid ?? "";
 
@@ -168,7 +171,7 @@ internal static class AppPackages
         {
             return;
         }
-        var result = await manager.DeprovisionPackageForAllUsersAsync(family);
+        var result = await InTime(manager.DeprovisionPackageForAllUsersAsync(family).AsTask(), Limit);
         // An older Windows cannot tell whether new accounts get the app at all, so there an error may mean nothing.
         if (isKnown)
         {
@@ -179,7 +182,7 @@ internal static class AppPackages
     /// <summary>The functions of Windows for apps only know this account and everybody; PowerShell can also name one user.</summary>
     internal static void RemoveForUser(AppPackage app, string sid)
     {
-        var exitCode = SystemCommand.Run(@"WindowsPowerShell\v1.0\powershell.exe", RemoveArguments(app.FullName, sid), TimeSpan.FromMinutes(5));
+        var exitCode = SystemCommand.Run(@"WindowsPowerShell\v1.0\powershell.exe", RemoveArguments(app.FullName, sid), Limit);
         if (exitCode != 0)
         {
             throw new InvalidOperationException($"Windows could not remove it for {UserName} (code {exitCode}).");
@@ -203,7 +206,19 @@ internal static class AppPackages
     }
 
     private static async Task RemoveAsync(string fullName, RemovalOptions options) =>
-        ThrowIfFailed(await new PackageManager().RemovePackageAsync(fullName, options));
+        ThrowIfFailed(await InTime(new PackageManager().RemovePackageAsync(fullName, options).AsTask(), Limit));
+
+    internal static async Task<T> InTime<T>(Task<T> work, TimeSpan limit)
+    {
+        try
+        {
+            return await work.WaitAsync(limit);
+        }
+        catch (TimeoutException ex) when (!work.IsCompleted)
+        {
+            throw new InvalidOperationException("Windows does not answer. Restart the PC and look whether the app is gone.", ex);
+        }
+    }
 
     private static void ThrowIfFailed(DeploymentResult result)
     {
