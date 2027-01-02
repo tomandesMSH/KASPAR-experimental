@@ -804,6 +804,15 @@ public static class ScriptCatalog
                 },
                 new()
                 {
+                    Id = "blockinternet",
+                    Name = "Block Internet Access",
+                    Description = "Keeps single programs from going online",
+                    Tag = ScriptTag.Moderate,
+                    Dialog = BlockedProgramsDialog.ShowAsync,
+                    Interactive = true,
+                },
+                new()
+                {
                     Id = "connection",
                     Name = "Connection Check",
                     Description = "Finds out why the internet is slow or does not work",

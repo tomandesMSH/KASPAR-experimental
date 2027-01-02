@@ -33,6 +33,7 @@ internal static partial class PcBackup
     private const string FeaturesFile = "Windows features.txt";
     private const string NetworkDrivesFile = "Network drives.txt";
     private const string StartupFile = "Startup apps that are off.txt";
+    private const string BlockedFile = "Programs that may not go online.txt";
     private const string ProgramsFile = "Programs.txt";
     private const string WingetFile = "winget.json";
     private const string RecoveryKeysFile = "BitLocker recovery keys.txt";
@@ -62,6 +63,8 @@ internal static partial class PcBackup
             (folder, _) => SaveNetworkDrives(folder, registry)),
         new("Startup apps", "Which programs do not start with Windows because they were turned off", true,
             (folder, _) => SaveStartupApps(folder, StartupApps.List())),
+        new("Blocked programs", "Which programs may not go online because of Block Internet Access", true,
+            (folder, _) => SaveBlocked(folder, BlockedPrograms.List(registry))),
         new("Wi-Fi networks and passwords", "Not encrypted: anyone who can open the folder can read the passwords", false,
             (folder, _) => SaveWifi(folder, RunTool)),
         new("BitLocker recovery keys", "Open encrypted drives if Windows asks for a key. Anyone who can open the folder can read them", false,
@@ -109,6 +112,11 @@ internal static partial class PcBackup
         {
             parts.Add(new("Startup apps", $"Turns off again up to {startup.Count} program(s) that start with Windows. Install your programs first", true,
                 (f, _) => RestoreStartupApps(f, StartupApps.List(), app => StartupApps.SetEnabled(app, false))));
+        }
+        if (SavedBlocked(folder) is { Count: > 0 } blocked)
+        {
+            parts.Add(new("Blocked programs", $"Keeps {string.Join(", ", blocked.Select(BlockedPrograms.NameOf))} from going online", true,
+                (f, _) => RestoreBlocked(f, path => BlockedPrograms.Block(path, new SystemRegistry(), RunTool), File.Exists)));
         }
         if (ReadProfile(folder) is { } profile)
         {
@@ -482,6 +490,56 @@ internal static partial class PcBackup
         return failed.Count == 0
             ? new BackupOutcome(done)
             : throw new InvalidOperationException($"could not turn off {string.Join("; ", failed)}; {done}");
+    }
+
+    // ─── Blocked programs ───────────────────────────────────────────────────
+
+    /// <summary>One line with the path of each.</summary>
+    internal static BackupOutcome SaveBlocked(string folder, IReadOnlyList<BlockedProgram> programs)
+    {
+        var blocked = programs.Where(p => p.IsActive).Select(p => p.Path).ToList();
+        if (blocked.Count > 0)
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllLines(Path.Combine(folder, BlockedFile), blocked);
+        }
+        return new BackupOutcome($"{blocked.Count} blocked program(s) saved");
+    }
+
+    /// <summary>Without lines KASPAR would not block, because the paths become part of a command line.</summary>
+    private static IReadOnlyList<string> SavedBlocked(string folder) =>
+        ReadLines(Path.Combine(folder, BlockedFile)).Where(l => BlockedPrograms.Refusal(l) is null)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <param name="block">Returns false if the program is blocked already.</param>
+    internal static BackupOutcome RestoreBlocked(string folder, Func<string, bool> block, Func<string, bool> exists)
+    {
+        int added = 0, missing = 0, alreadyBlocked = 0;
+        List<string> failed = [];
+        foreach (var path in SavedBlocked(folder))
+        {
+            try
+            {
+                if (block(path))
+                {
+                    added++;
+                }
+                else
+                {
+                    alreadyBlocked++;
+                }
+                missing += exists(path) ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                failed.Add($"{BlockedPrograms.NameOf(path)}: {ex.Message}");
+            }
+        }
+        var done = $"{added} program(s) blocked" + (alreadyBlocked > 0 ? $", {alreadyBlocked} already blocked" : "")
+            + (missing > 0 ? $". {missing} of them are not installed yet and stay blocked if they are installed in the same folder again" : "");
+        return failed.Count == 0
+            ? new BackupOutcome(done)
+            : throw new InvalidOperationException($"could not block {string.Join("; ", failed)}; {done}");
     }
 
     /// <summary>None if there is no such file or it cannot be read.</summary>
