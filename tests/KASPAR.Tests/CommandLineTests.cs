@@ -30,6 +30,7 @@ public sealed class CommandLineTests : IDisposable
     private Func<IReadOnlyList<StartupApp>> _findStartupApps = () => [];
     private Action<StartupApp, bool> _setStartupApp = (_, _) => { };
     private Func<ConnectionReport> _connection = () => new("The internet works.", ConnectionHelp.None, []);
+    private Func<SlowPcReport> _slow = () => new("Nothing slows this PC down right now.", []);
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
@@ -59,7 +60,7 @@ public sealed class CommandLineTests : IDisposable
         () => _findApps(), (app, everyone) => _uninstall(app, everyone),
         () => _findFeatures(), (feature, on, percent) => _setFeature(feature, on, percent),
         () => _findStartupApps(), (app, on) => _setStartupApp(app, on),
-        () => _connection()).Execute(args);
+        () => _connection(), () => _slow()).Execute(args);
 
     private string Profile(params string[] ids)
     {
@@ -609,6 +610,27 @@ public sealed class CommandLineTests : IDisposable
         Assert.Contains("could not be checked", _output.ToString());
     }
 
+    [Theory]
+    [InlineData((int)SecurityLevel.Note, CommandLine.Done)]
+    [InlineData((int)SecurityLevel.Problem, CommandLine.SomeFailed)]
+    public void Slow_says_what_is_busy_and_shows_problems_in_the_exit_code(int level, int expected)
+    {
+        _obstacle = "KASPAR is open.";
+        _slow = () => new("The memory is full.", [new("Memory", [new("In use", (SecurityLevel)level, "15 GB of 16 GB")])]);
+        Assert.Equal(expected, Run("--slow"));
+        Assert.Contains("In use: 15 GB of 16 GB", _output.ToString());
+        Assert.Contains("The memory is full.", _output.ToString());
+        Assert.Empty(History.Entries);
+    }
+
+    [Fact]
+    public void A_PC_that_cannot_be_measured_is_not_reported_as_fine()
+    {
+        _slow = () => throw new InvalidOperationException("no answer");
+        Assert.Equal(CommandLine.NotStarted, Run("--slow"));
+        Assert.Contains("could not be checked: no answer", _output.ToString());
+    }
+
     [Fact]
     public void Health_shows_the_letter_of_a_drive_with_one_colon()
     {
@@ -962,6 +984,7 @@ public sealed class CommandLineTests : IDisposable
     [InlineData("--check", "x")]
     [InlineData("--health", "x")]
     [InlineData("--connection", "x")]
+    [InlineData("--slow", "x")]
     [InlineData("--fix")]
     [InlineData("--clean", "x")]
     [InlineData("--clean", "--all", "x")]
